@@ -1,18 +1,24 @@
+# Build artifacts
 build/
 dist/
-_internal/
 *.spec
 *.exe
-*.zip
-*.log
-*.db
+_internal/
+__pycache__/
 *.pyc
 *.pyo
+
+# User data & runtime files
 settings.json
+*.log
+*.db
 custom_icon.ico
 game_icons/
-__pycache__/
 wallpapers/*
 !wallpapers/.gitkeep
+
+# Virtual environments & IDE
 .venv/
 venv/
+.ruff_cache/
+.vscode/

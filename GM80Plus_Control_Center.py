@@ -13,6 +13,7 @@ Reverse-engineered & verified LIVE on hardware (Aigo GM80 Plus, YJX-CHIP, PAW331
 """
 
 import ctypes
+import gc
 import json
 import os
 import random
@@ -30,6 +31,7 @@ from ctypes import wintypes
 
 import hid
 from PIL import Image, ImageFilter, ImageOps
+from shiboken6 import isValid as _qt_is_valid
 from PySide6.QtCore import (
     Property,
     QByteArray,
@@ -52,6 +54,7 @@ from PySide6.QtGui import (
     QFontDatabase,
     QIcon,
     QImage,
+    QImageReader,
     QLinearGradient,
     QMovie,
     QPainter,
@@ -132,6 +135,8 @@ BAT_POLL_OPTIONS = [
 
 MUTEX_NAME = "Local\\AigoGM80PlusControlCenter_SingleInstance_Mutex"
 SHOW_WINDOW_MSG_NAME = "AigoGM80PlusControlCenter_ShowWindow_Msg"
+STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_REG_NAME = "AigoGM80PlusControlCenter"
 GAME_POLL_INTERVAL_MS = 1500
 
 WALLPAPER_MODES = ("none", "static", "slideshow", "animated")
@@ -150,14 +155,18 @@ WALLPAPER_INTERVAL_OPTIONS = [
 WALLPAPER_ALL_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
 WALLPAPER_MAX_DIMENSION = 3840
 WALLPAPER_RESIZE_DEBOUNCE_MS = 140
-WALLPAPER_CACHE_LIMIT = 12
-WALLPAPER_MOVIE_CACHE_LIMIT = 120
 
 DEFAULT_SETTINGS = {
     "language": "ar",
     "theme_mode": "dark",
     "accent_color": "#3B82F6",
     "run_in_background": False,
+    "start_with_windows": False,
+    "start_minimized_in_tray": True,
+    "motion_sync": True,
+    "angle_snap": False,
+    "ripple_control": False,
+    "scroll_direction": 0,
     "battery_poll_seconds": 180,
     "battery_style": "classic",
     "battery_tray_style": True,
@@ -260,8 +269,6 @@ BUTTON_PRESETS_EN = [
     "Calculator",
     "Disabled",
 ]
-BUTTON_NAME_BY_CODE = {code: name for name, code in BUTTON_PRESETS}
-BUTTON_CODE_BY_NAME = {name: code for name, code in BUTTON_PRESETS}
 BUTTON_INDEX_BY_CODE = {code: idx for idx, (_, code) in enumerate(BUTTON_PRESETS)}
 BUTTON_DISABLED_INDEX = len(BUTTON_PRESETS) - 1
 
@@ -491,6 +498,35 @@ def load_settings() -> dict:
         if (loaded and isinstance(loaded.get("run_in_background"), bool))
         else DEFAULT_SETTINGS["run_in_background"]
     )
+    cfg["start_with_windows"] = (
+        loaded["start_with_windows"]
+        if (loaded and isinstance(loaded.get("start_with_windows"), bool))
+        else DEFAULT_SETTINGS["start_with_windows"]
+    )
+    cfg["start_minimized_in_tray"] = (
+        loaded["start_minimized_in_tray"]
+        if (loaded and isinstance(loaded.get("start_minimized_in_tray"), bool))
+        else DEFAULT_SETTINGS["start_minimized_in_tray"]
+    )
+    cfg["motion_sync"] = (
+        loaded["motion_sync"]
+        if (loaded and isinstance(loaded.get("motion_sync"), bool))
+        else DEFAULT_SETTINGS["motion_sync"]
+    )
+    cfg["angle_snap"] = (
+        loaded["angle_snap"]
+        if (loaded and isinstance(loaded.get("angle_snap"), bool))
+        else DEFAULT_SETTINGS["angle_snap"]
+    )
+    cfg["ripple_control"] = (
+        loaded["ripple_control"]
+        if (loaded and isinstance(loaded.get("ripple_control"), bool))
+        else DEFAULT_SETTINGS["ripple_control"]
+    )
+    raw_scroll = loaded.get("scroll_direction") if loaded else None
+    cfg["scroll_direction"] = (
+        1 if raw_scroll == 1 else 0
+    ) if (isinstance(raw_scroll, int) and not isinstance(raw_scroll, bool)) else DEFAULT_SETTINGS["scroll_direction"]
     cfg["battery_poll_seconds"] = (
         loaded["battery_poll_seconds"]
         if (loaded and isinstance(loaded.get("battery_poll_seconds"), int) and not isinstance(loaded.get("battery_poll_seconds"), bool) and loaded["battery_poll_seconds"] >= 0)
@@ -611,6 +647,203 @@ def load_settings() -> dict:
             })
     cfg["game_profiles"] = valid_gps
     return cfg
+
+
+def trim_process_working_set():
+    """Release unreferenced Python memory and trim Windows process working set via 64-bit safe EmptyWorkingSet."""
+    gc.collect()
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessWorkingSetSize.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
+        kernel32.SetProcessWorkingSetSize.restype = wintypes.BOOL
+        hproc = kernel32.GetCurrentProcess()
+        ok = False
+        try:
+            psapi = ctypes.windll.psapi
+            psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+            psapi.EmptyWorkingSet.restype = wintypes.BOOL
+            ok = bool(psapi.EmptyWorkingSet(hproc))
+        except Exception:
+            ok = False
+        if not ok:
+            kernel32.SetProcessWorkingSetSize(
+                hproc,
+                ctypes.c_size_t(-1),
+                ctypes.c_size_t(-1),
+            )
+    except Exception:
+        pass
+
+
+_SPI_GETMOUSE = 0x0003
+_SPI_SETMOUSE = 0x0004
+_SPI_GETWHEELSCROLLLINES = 0x0068
+_SPI_SETWHEELSCROLLLINES = 0x0069
+_SPI_GETMOUSESPEED = 0x0070
+_SPI_SETMOUSESPEED = 0x0071
+_SPIF_SENDUPDATE = 0x03
+
+
+def _win_user32_mouse():
+    u32 = ctypes.windll.user32
+    u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+    u32.SystemParametersInfoW.restype = wintypes.BOOL
+    u32.GetDoubleClickTime.argtypes = []
+    u32.GetDoubleClickTime.restype = wintypes.UINT
+    u32.SetDoubleClickTime.argtypes = [wintypes.UINT]
+    u32.SetDoubleClickTime.restype = wintypes.BOOL
+    return u32
+
+
+def get_windows_mouse_settings() -> dict:
+    """Read live Windows pointer speed, precision, scroll speed, and double-click time via Win32 API."""
+    out = {
+        "speed": 10,
+        "enhance_precision": True,
+        "scroll_lines": 3,
+        "scroll_one_screen": False,
+        "double_click_ms": 550,
+    }
+    try:
+        u32 = _win_user32_mouse()
+        spd = ctypes.c_int(10)
+        if u32.SystemParametersInfoW(_SPI_GETMOUSESPEED, 0, ctypes.byref(spd), 0):
+            out["speed"] = max(1, min(20, int(spd.value)))
+
+        mouse_arr = (ctypes.c_int * 3)()
+        if u32.SystemParametersInfoW(_SPI_GETMOUSE, 0, ctypes.byref(mouse_arr), 0):
+            out["enhance_precision"] = bool(mouse_arr[2] != 0)
+
+        lines = wintypes.UINT(3)
+        if u32.SystemParametersInfoW(_SPI_GETWHEELSCROLLLINES, 0, ctypes.byref(lines), 0):
+            raw_l = int(lines.value)
+            if raw_l == 0xFFFFFFFF:
+                out["scroll_one_screen"] = True
+                out["scroll_lines"] = 3
+            else:
+                out["scroll_one_screen"] = False
+                out["scroll_lines"] = max(1, min(10, raw_l))
+
+        dct = int(u32.GetDoubleClickTime())
+        if dct > 0:
+            out["double_click_ms"] = max(200, min(900, dct))
+    except Exception as ex:
+        _log_warn(f"Read Windows mouse settings warning: {ex}")
+    return out
+
+
+def set_windows_mouse_speed(speed: int) -> bool:
+    try:
+        u32 = _win_user32_mouse()
+        val = max(1, min(20, int(speed)))
+        return bool(u32.SystemParametersInfoW(_SPI_SETMOUSESPEED, 0, ctypes.c_void_p(val), _SPIF_SENDUPDATE))
+    except Exception as ex:
+        _log_warn(f"Set Windows mouse speed warning: {ex}")
+        return False
+
+
+def set_windows_enhance_precision(enabled: bool) -> bool:
+    try:
+        u32 = _win_user32_mouse()
+        arr = (ctypes.c_int * 3)(6, 10, 1) if enabled else (ctypes.c_int * 3)(0, 0, 0)
+        return bool(u32.SystemParametersInfoW(_SPI_SETMOUSE, 0, ctypes.byref(arr), _SPIF_SENDUPDATE))
+    except Exception as ex:
+        _log_warn(f"Set Windows enhance precision warning: {ex}")
+        return False
+
+
+def set_windows_scroll_speed(lines: int, one_screen: bool) -> bool:
+    try:
+        u32 = _win_user32_mouse()
+        param = 0xFFFFFFFF if one_screen else max(1, min(10, int(lines)))
+        return bool(u32.SystemParametersInfoW(_SPI_SETWHEELSCROLLLINES, param, None, _SPIF_SENDUPDATE))
+    except Exception as ex:
+        _log_warn(f"Set Windows scroll speed warning: {ex}")
+        return False
+
+
+def set_windows_double_click_ms(ms: int) -> bool:
+    try:
+        u32 = _win_user32_mouse()
+        val = max(200, min(900, int(ms)))
+        ok = bool(u32.SetDoubleClickTime(val))
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Control Panel\Mouse",
+                0,
+                winreg.KEY_SET_VALUE,
+            ) as key:
+                winreg.SetValueEx(key, "DoubleClickSpeed", 0, winreg.REG_SZ, str(val))
+        except OSError:
+            pass
+        return ok
+    except Exception as ex:
+        _log_warn(f"Set Windows double-click time warning: {ex}")
+        return False
+
+
+def get_autostart_command() -> str:
+    """Build quoted launch command with --tray for Windows HKCU Run registry entry."""
+    if getattr(sys, "frozen", False):
+        return f'"{os.path.abspath(sys.executable)}" --tray'
+    return f'"{os.path.abspath(sys.executable)}" "{os.path.abspath(__file__)}" --tray'
+
+
+def get_windows_autostart_enabled() -> bool:
+    """Read actual Start-with-Windows state from HKCU\\...\\Run."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, STARTUP_REG_NAME)
+            return bool(isinstance(val, str) and val.strip())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+
+
+def set_windows_autostart_enabled(enabled: bool) -> bool:
+    """Enable or disable Start-with-Windows in HKCU\\...\\Run without Admin privileges."""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            STARTUP_REG_PATH,
+            0,
+            winreg.KEY_SET_VALUE | winreg.KEY_CREATE_SUB_KEY,
+        ) as key:
+            if enabled:
+                winreg.SetValueEx(key, STARTUP_REG_NAME, 0, winreg.REG_SZ, get_autostart_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, STARTUP_REG_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError as ex:
+        _log_warn(f"Windows autostart registry update failed: {ex}")
+        return False
+
+
+def auto_migrate_windows_autostart_registry() -> bool:
+    """If HKCU Run entry exists without --tray, automatically update it to launch silently with --tray."""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            STARTUP_REG_PATH,
+            0,
+            winreg.KEY_READ | winreg.KEY_SET_VALUE,
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, STARTUP_REG_NAME)
+            if isinstance(val, str) and val.strip() and "--tray" not in val.lower():
+                winreg.SetValueEx(key, STARTUP_REG_NAME, 0, winreg.REG_SZ, get_autostart_command())
+                return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+    return False
 
 
 def get_game_icons_dir() -> str:
@@ -1137,12 +1370,16 @@ class YJXGM80PlusDriver:
         self.polling_rate = "500 Hz"       # Default 500 Hz
         self.debounce_ms = 8               # Default 8 ms
         self.button_codes = list(DEFAULT_BUTTON_CODES)
+        self.motion_sync = True            # sensor_flag bit 5 (0x20)
+        self.angle_snap = False            # sensor_flag bit 0 (0x01)
+        self.ripple_control = False        # sensor_flag bit 4 (0x10)
+        self.scroll_direction = 0          # 0 = Forward, 1 = Reverse (scroll_flag)
 
         # Preserved raw hardware bytes from CMD 0x0E so we never corrupt factory sensor/sleep registers
         self._hw_reserved_mode = 0x03
         self._hw_reserved_scroll = 0x00
         self._hw_reserved_b49 = 0x01
-        self._hw_reserved_b50 = 0x30
+        self._hw_reserved_b50 = 0x20
         self._hw_reserved_b52 = 0x01
         self._hw_reserved_b53 = 0x01
         self._hw_led_order = "RGB"
@@ -1157,6 +1394,16 @@ class YJXGM80PlusDriver:
         self.last_poll_str = ""
         self.last_ack_hex = ""
         self.low_battery_warned = False
+
+        # Non-blocking background HID listener state for hardware DPI button sync
+        self._listener_stop = threading.Event()
+        self._listener_thread = None
+        self._listener_dev = None
+        self._listener_path = None
+        self._on_hw_dpi_callback = None
+        self._pending_dpi_resync = False
+        self._pending_hw_dpi_stage = None
+        self._last_tx_ts = 0.0
 
         self.db_path = ORIGINAL_DB_PATH if os.path.exists(ORIGINAL_DB_PATH) else os.path.join(get_base_dir(), "gm80plus_local.db")
         self._load_colors_from_db()
@@ -1191,6 +1438,223 @@ class YJXGM80PlusDriver:
         pkt[4] = sum(pkt[5:65]) & 0xFF
         return bytes(pkt)
 
+    @staticmethod
+    def _normalize_hid_packet(pkt) -> bytes:
+        """Normalize HID input packet offset (strip leading Report ID 0x00 if returned by hidapi)."""
+        if not pkt:
+            return b""
+        raw = bytes(pkt)
+        if len(raw) == 65 and raw[0] == 0x00:
+            return raw[1:]
+        if len(raw) > 1 and raw[0] == 0x00 and raw[1] in (0xAA, 0x55):
+            return raw[1:]
+        return raw
+
+    def _compose_sensor_byte(self) -> int:
+        """Encode Motion Sync (0x20), Ripple Control (0x10), and Angle Snap (0x01) while preserving reserved bits."""
+        base = self._hw_reserved_b50 & ~0x31
+        if self.motion_sync:
+            base |= 0x20
+        if self.ripple_control:
+            base |= 0x10
+        if self.angle_snap:
+            base |= 0x01
+        return base & 0xFF
+
+    def _build_config_0f_packet(self) -> bytes:
+        """Build 65-byte CMD 0x0F onboard flash commit packet (exact 0x42bbe0 layout)."""
+        rate_code = POLLING_RATES.get(self.polling_rate, 3)
+        stage_1based = max(1, min(6, self.active_dpi_stage + 1))
+        mode_byte = self._hw_reserved_mode if self._hw_reserved_mode > 0 else 0x03
+        scroll_byte = 1 if self.scroll_direction else 0
+        sensor_byte = self._compose_sensor_byte()
+        self._hw_reserved_scroll = scroll_byte
+        self._hw_reserved_b50 = sensor_byte
+
+        payload_0f = bytearray(46)
+        payload_0f[0] = 0x00
+        payload_0f[1] = mode_byte
+        payload_0f[2] = rate_code
+        payload_0f[3] = 0x06
+        payload_0f[4] = stage_1based
+        for i in range(6):
+            v = max(200, min(12000, int(self.dpi_values[i])))
+            payload_0f[5 + i * 2] = v & 0xFF
+            payload_0f[6 + i * 2] = (v >> 8) & 0xFF
+        payload_0f[40] = scroll_byte
+        payload_0f[41] = self._hw_reserved_b49
+        payload_0f[42] = sensor_byte
+        payload_0f[43] = max(1, min(20, int(self.debounce_ms)))
+        payload_0f[44] = self._hw_reserved_b52
+        payload_0f[45] = self._hw_reserved_b53
+
+        pkt_0f = bytearray(65)
+        pkt_0f[0:9] = [0x00, 0x55, 0x0F, 0xAE, 0x00, 0x2E, 0x01, 0x01, 0x01]
+        pkt_0f[9:9 + 46] = payload_0f
+        pkt_0f[4] = sum(pkt_0f[5:65]) & 0xFF
+        return bytes(pkt_0f)
+
+    def _extract_dpi_stage_from_packet(self, raw: bytes) -> int | None:
+        """
+        Extract 0-based DPI stage (0..5) from a normalized YJX-CHIP notification/config packet.
+        Supports AA FA notify packets (device_type=101), CMD 0x0E readback, and CMD 0x22.
+        """
+        if len(raw) < 4:
+            return None
+        hdr0, cmd = raw[0], raw[1]
+        if hdr0 == 0xAA and cmd == 0xFA and len(raw) >= 11:
+            if raw[8] not in (0x50, 0x60) and raw[9] != 0xFF and 1 <= raw[9] <= 6:
+                return raw[9] - 1
+            return None
+        if hdr0 == 0xAA and cmd == 0x0E and len(raw) >= 13:
+            st1 = raw[12]
+            if 1 <= st1 <= 6:
+                return st1 - 1
+            return None
+        if hdr0 in (0xAA, 0x55) and cmd == 0x22:
+            if len(raw) >= 11 and raw[8] == 0x00 and raw[9] == 0x00 and 1 <= raw[10] <= 6:
+                return raw[10] - 1
+            if len(raw) >= 11 and raw[8] == 0x00 and raw[9] == 0x00 and 0 <= raw[10] <= 5:
+                return raw[10]
+            if len(raw) >= 9 and 1 <= raw[8] <= 6:
+                return raw[8] - 1
+            if len(raw) >= 11 and 0 <= raw[8] <= 5:
+                dpi_le = raw[9] | (raw[10] << 8)
+                if dpi_le in self.dpi_values or 200 <= dpi_le <= 12000:
+                    return raw[8]
+            return None
+        return None
+
+    def _handle_incoming_packet(self, pkt, ignore_cmd: int | None = None) -> int | None:
+        """
+        Parse unsolicited mouse input packets on MI_02 (must be called while self.lock is held).
+        Never discards non-0x30 notifications; updates active_dpi_stage or flags authoritative resync.
+        """
+        raw = self._normalize_hid_packet(pkt)
+        if len(raw) < 4:
+            return None
+
+        hdr0, cmd = raw[0], raw[1]
+        # Ignore expected command ACKs and non-DPI protocol replies
+        if hdr0 == 0xAA:
+            if ignore_cmd is not None and cmd == ignore_cmd:
+                return None
+            if cmd in (0x03, 0x08, 0x09, 0x0F, 0x10, 0x23, 0x30):
+                return None
+
+        recent_tx = (time.monotonic() - self._last_tx_ts) < 0.35
+        stage_idx = self._extract_dpi_stage_from_packet(raw)
+        if stage_idx is not None:
+            if cmd == 0x22 and recent_tx:
+                return None
+            if stage_idx != self.active_dpi_stage:
+                self.active_dpi_stage = stage_idx
+                self._pending_hw_dpi_stage = stage_idx
+                return stage_idx
+            return None
+
+        # Any other non-zero unsolicited packet on MI_02 outside our own TX window -> resync via CMD 0x0E
+        if not recent_tx and any(raw[:16]):
+            if not (hdr0 == 0x55 and cmd in (0x03, 0x08, 0x09, 0x0E, 0x0F, 0x10, 0x23, 0x30)):
+                self._pending_dpi_resync = True
+        return None
+
+    def _close_listener_dev(self):
+        if self._listener_dev is not None:
+            try:
+                self._listener_dev.close()
+            except Exception:
+                pass
+            self._listener_dev = None
+            self._listener_path = None
+
+    def start_hid_listener(self, on_dpi_changed):
+        """Start lightweight non-blocking background HID listener on MI_02 for physical DPI button sync."""
+        self._on_hw_dpi_callback = on_dpi_changed
+        if self._listener_thread is not None and self._listener_thread.is_alive():
+            return
+        self._listener_stop.clear()
+        self._listener_thread = threading.Thread(
+            target=self._hid_listener_loop,
+            name="GM80_HID_Listener",
+            daemon=True,
+        )
+        self._listener_thread.start()
+
+    def stop_hid_listener(self):
+        """Stop background HID listener cleanly and close its device handle."""
+        self._listener_stop.set()
+        thr = self._listener_thread
+        if thr is not None and thr.is_alive():
+            thr.join(timeout=0.5)
+        with self.lock:
+            self._close_listener_dev()
+
+    def _hid_listener_loop(self):
+        while not self._listener_stop.is_set():
+            if self._listener_stop.wait(0.05):
+                break
+            notify_stage = None
+            if not self.lock.acquire(blocking=False):
+                continue
+            try:
+                if self._pending_hw_dpi_stage is not None:
+                    notify_stage = self._pending_hw_dpi_stage
+                    self._pending_hw_dpi_stage = None
+
+                if not self.connected or self.is_bluetooth or not self.active_path:
+                    self._close_listener_dev()
+                else:
+                    if self._listener_dev is None or self._listener_path != self.active_path:
+                        self._close_listener_dev()
+                        try:
+                            ldev = hid.device()
+                            ldev.open_path(self.active_path)
+                            ldev.set_nonblocking(1)
+                            self._listener_dev = ldev
+                            self._listener_path = self.active_path
+                        except Exception:
+                            self._close_listener_dev()
+
+                    if self._listener_dev is not None:
+                        for _ in range(8):
+                            try:
+                                pkt = self._listener_dev.read(65)
+                            except Exception:
+                                self._close_listener_dev()
+                                break
+                            if not pkt:
+                                break
+                            st = self._handle_incoming_packet(pkt)
+                            if st is not None:
+                                notify_stage = st
+                                self._pending_hw_dpi_stage = None
+
+                    if self._pending_dpi_resync and self.active_path:
+                        self._pending_dpi_resync = False
+                        try:
+                            r_cfg = self._txrx(
+                                self.active_path,
+                                self.build_packet(0x0E, 0xA5, 0x2E),
+                                expect_cmd=0x0E,
+                                retries=1,
+                            )
+                            if r_cfg and len(r_cfg) >= 13 and 1 <= r_cfg[12] <= 6:
+                                new_st = r_cfg[12] - 1
+                                if new_st != self.active_dpi_stage:
+                                    self.active_dpi_stage = new_st
+                                    notify_stage = new_st
+                        except Exception:
+                            pass
+            finally:
+                self.lock.release()
+
+            if notify_stage is not None and callable(self._on_hw_dpi_callback):
+                try:
+                    self._on_hw_dpi_callback(notify_stage)
+                except Exception:
+                    pass
+
     def _txrx(self, path: bytes, report65: bytes, expect_cmd: int = None, retries: int = 2) -> bytes:
         """Send 65-byte HID report and read 64-byte hardware ACK (starts with 0xAA)."""
         dev = hid.device()
@@ -1198,22 +1662,31 @@ class YJXGM80PlusDriver:
         try:
             for _ in range(retries):
                 dev.set_nonblocking(1)
-                while dev.read(65):
-                    pass
+                while True:
+                    stale = dev.read(65)
+                    if not stale:
+                        break
+                    self._handle_incoming_packet(stale, ignore_cmd=expect_cmd)
                 dev.set_nonblocking(0)
 
+                self._last_tx_ts = time.monotonic()
                 written = dev.write(report65)
                 if written != 65:
                     continue
-                resp = dev.read(65, timeout_ms=250)
-                if resp:
-                    if len(resp) == 65 and resp[0] == 0x00:
-                        resp = resp[1:]
-                    raw = bytes(resp)
+
+                deadline = time.monotonic() + 0.25
+                while time.monotonic() < deadline:
+                    rem_ms = max(1, int((deadline - time.monotonic()) * 1000))
+                    resp = dev.read(65, timeout_ms=rem_ms)
+                    if not resp:
+                        break
+                    raw = self._normalize_hid_packet(resp)
                     if len(raw) >= 4 and raw[0] == 0xAA:
                         if expect_cmd is None or raw[1] == expect_cmd:
                             self.last_ack_hex = " ".join(f"{b:02X}" for b in raw[:16])
                             return raw
+                    # Non-matching packet arrived before our ACK — route to hardware notification parser
+                    self._handle_incoming_packet(raw, ignore_cmd=expect_cmd)
                 time.sleep(0.05)
             return b""
         finally:
@@ -1333,28 +1806,6 @@ class YJXGM80PlusDriver:
                 self.connected = False
         return self.connected
 
-    def connection_label(self, lang: str = None) -> str:
-        lg = lang or self.lang
-        if lg == "en":
-            if self.is_wired and self.is_wireless:
-                return f"Connected via USB Wired + 2.4G Dongle  [VID:{self.active_vid:04X} PID:{self.active_pid:04X}]"
-            if self.is_wired:
-                return f"Connected via USB Wired  [VID:{self.active_vid:04X} PID:{self.active_pid:04X}]"
-            if self.is_wireless:
-                return f"Connected via 2.4G Wireless (Dongle)  [VID:{self.active_vid:04X} PID:{self.active_pid:04X}]"
-            if self.is_bluetooth:
-                return f"Connected via Bluetooth (125Hz)  [{self.bt_device_name or 'GM80 Plus'}]"
-            return "Disconnected — Please connect mouse via USB, 2.4G Dongle, or Bluetooth"
-        if self.is_wired and self.is_wireless:
-            return f"متصل بالسلك USB + دنجل 2.4G  [VID:{self.active_vid:04X} PID:{self.active_pid:04X}]"
-        if self.is_wired:
-            return f"متصل بالسلك مباشرة (USB Wired)  [VID:{self.active_vid:04X} PID:{self.active_pid:04X}]"
-        if self.is_wireless:
-            return f"متصل وايرلس 2.4G (Dongle)  [VID:{self.active_vid:04X} PID:{self.active_pid:04X}]"
-        if self.is_bluetooth:
-            return f"متصل بلوتوث (Bluetooth - 125Hz)  [{self.bt_device_name or 'GM80 Plus'}]"
-        return "غير متصل — يرجى توصيل الماوس بالسلك أو دنجل 2.4G أو البلوتوث"
-
     def read_hardware_state(self) -> tuple[bool, str]:
         """Read LIVE settings (DPI, Active Stage, Polling Rate, Debounce, Buttons, FW) directly from mouse flash."""
         en = (self.lang == "en")
@@ -1393,8 +1844,12 @@ class YJXGM80PlusDriver:
                         self.dpi_values[i] = val
 
                 self._hw_reserved_scroll = r_cfg[48]
+                self.scroll_direction = 1 if (r_cfg[48] & 0x01) else 0
                 self._hw_reserved_b49 = r_cfg[49]
                 self._hw_reserved_b50 = r_cfg[50]
+                self.motion_sync = bool(r_cfg[50] & 0x20)
+                self.ripple_control = bool(r_cfg[50] & 0x10)
+                self.angle_snap = bool(r_cfg[50] & 0x01)
                 deb = r_cfg[51]
                 self.debounce_ms = max(1, min(20, deb if deb > 0 else 8))
                 self._hw_reserved_b52 = r_cfg[52]
@@ -1518,6 +1973,29 @@ class YJXGM80PlusDriver:
             return (True, f"✅ تمت استعادة الأزرار الافتراضية للمصنع وحفظها في ذاكرة الماوس بنجاح! ({msg})")
         return (False, msg)
 
+    def restore_factory_settings_on_hardware(self) -> tuple[bool, str]:
+        """
+        Restore full onboard factory defaults (matching DeviceDriver.exe 0x42c170):
+        resets DPI stages/colors, Polling Rate (500 Hz), Debounce (8ms), Buttons,
+        Motion Sync (On), Angle Snap (Off), Ripple Control (Off), and Scroll Direction (Forward).
+        """
+        self.dpi_values = list(DEFAULT_DPI_VALUES)
+        self.dpi_colors = list(DEFAULT_DPI_COLORS)
+        self.active_dpi_stage = 2
+        self.polling_rate = "500 Hz"
+        self.debounce_ms = 8
+        self.button_codes = list(DEFAULT_BUTTON_CODES)
+        self.motion_sync = True
+        self.angle_snap = False
+        self.ripple_control = False
+        self.scroll_direction = 0
+        ok, msg = self.apply_to_hardware(apply_buttons=True)
+        if ok:
+            if self.lang == "en":
+                return (True, f"✅ All mouse factory settings restored & verified! ({msg})")
+            return (True, f"✅ تمت استعادة ضبط المصنع بالكامل في ذاكرة الماوس بنجاح! ({msg})")
+        return (False, msg)
+
     def apply_polling_rate_to_hardware(self) -> tuple[bool, str]:
         """
         Apply ONLY Polling Rate immediately using exact DeviceDriver.exe protocol on MI_02 (UP=0xFF01, U=0x0010):
@@ -1545,31 +2023,7 @@ class YJXGM80PlusDriver:
                 targets.append(("2.4G", self.wireless_path))
 
             rate_code = POLLING_RATES.get(self.polling_rate, 3)  # 1=125Hz, 2=250Hz, 3=500Hz, 4=1000Hz
-            stage_1based = max(1, min(6, self.active_dpi_stage + 1))
-            mode_byte = self._hw_reserved_mode if self._hw_reserved_mode > 0 else 0x03
-
-            # Build CMD 0x0F (exact 0x42bbe0 layout — preserves hardware reserved bytes untouched)
-            payload_0f = bytearray(46)
-            payload_0f[0] = 0x00
-            payload_0f[1] = mode_byte
-            payload_0f[2] = rate_code
-            payload_0f[3] = 0x06
-            payload_0f[4] = stage_1based
-            for i in range(6):
-                v = max(200, min(12000, int(self.dpi_values[i])))
-                payload_0f[5 + i * 2] = v & 0xFF
-                payload_0f[6 + i * 2] = (v >> 8) & 0xFF
-            payload_0f[40] = self._hw_reserved_scroll
-            payload_0f[41] = self._hw_reserved_b49
-            payload_0f[42] = self._hw_reserved_b50
-            payload_0f[43] = max(1, min(20, int(self.debounce_ms)))
-            payload_0f[44] = self._hw_reserved_b52
-            payload_0f[45] = self._hw_reserved_b53
-
-            pkt_0f = bytearray(65)
-            pkt_0f[0:9] = [0x00, 0x55, 0x0F, 0xAE, 0x00, 0x2E, 0x01, 0x01, 0x01]
-            pkt_0f[9:9 + 46] = payload_0f
-            pkt_0f[4] = sum(pkt_0f[5:65]) & 0xFF
+            pkt_0f = self._build_config_0f_packet()
 
             # Build CMD 0x23 (exact 0x42bac0 packet)
             pkt_23 = self.build_packet(0x23, 0xAE, 0x03, 1, 1, 1, 0, 0, payload=bytes([rate_code]))
@@ -1643,29 +2097,7 @@ class YJXGM80PlusDriver:
             rate_code = POLLING_RATES.get(self.polling_rate, 3)
             stage_1based = self.active_dpi_stage + 1
             active_dpi_val = self.dpi_values[self.active_dpi_stage]
-            mode_byte = self._hw_reserved_mode if self._hw_reserved_mode > 0 else 0x03
-
-            payload_0f = bytearray(46)
-            payload_0f[0] = 0x00
-            payload_0f[1] = mode_byte
-            payload_0f[2] = rate_code
-            payload_0f[3] = 0x06
-            payload_0f[4] = stage_1based
-            for i in range(6):
-                v = max(200, min(12000, int(self.dpi_values[i])))
-                payload_0f[5 + i * 2] = v & 0xFF
-                payload_0f[6 + i * 2] = (v >> 8) & 0xFF
-            payload_0f[40] = self._hw_reserved_scroll
-            payload_0f[41] = self._hw_reserved_b49
-            payload_0f[42] = self._hw_reserved_b50
-            payload_0f[43] = max(1, min(20, int(self.debounce_ms)))
-            payload_0f[44] = self._hw_reserved_b52
-            payload_0f[45] = self._hw_reserved_b53
-
-            pkt_0f = bytearray(65)
-            pkt_0f[0:9] = [0x00, 0x55, 0x0F, 0xAE, 0x00, 0x2E, 0x01, 0x01, 0x01]
-            pkt_0f[9:9 + 46] = payload_0f
-            pkt_0f[4] = sum(pkt_0f[5:65]) & 0xFF
+            pkt_0f = self._build_config_0f_packet()
 
             pkt_22 = self.build_packet(
                 0x22, 0xAE, 0x03, 1, 1, 1, 0, 0,
@@ -1741,7 +2173,6 @@ class YJXGM80PlusDriver:
             rate_code = POLLING_RATES.get(self.polling_rate, 3)  # 1=125Hz, 2=250Hz, 3=500Hz, 4=1000Hz
             stage_1based = max(1, min(6, self.active_dpi_stage + 1))
             active_dpi_val = self.dpi_values[self.active_dpi_stage]
-            mode_byte = self._hw_reserved_mode if self._hw_reserved_mode > 0 else 0x03
 
             # 1. Build CMD 0x10 (0x42b650: 00 55 10 A5 22 00 00 00 05)
             pkt_10 = bytearray(65)
@@ -1765,27 +2196,7 @@ class YJXGM80PlusDriver:
             pkt_09_bank1 = _make_btn_pkt(0xAE, 0x01)
 
             # 3. Build CMD 0x0F (0x42bbe0: 46-byte Onboard Config Commit)
-            payload_0f = bytearray(46)
-            payload_0f[0] = 0x00
-            payload_0f[1] = mode_byte
-            payload_0f[2] = rate_code
-            payload_0f[3] = 0x06
-            payload_0f[4] = stage_1based
-            for i in range(6):
-                v = max(200, min(12000, int(self.dpi_values[i])))
-                payload_0f[5 + i * 2] = v & 0xFF
-                payload_0f[6 + i * 2] = (v >> 8) & 0xFF
-            payload_0f[40] = self._hw_reserved_scroll
-            payload_0f[41] = self._hw_reserved_b49
-            payload_0f[42] = self._hw_reserved_b50
-            payload_0f[43] = max(1, min(20, int(self.debounce_ms)))
-            payload_0f[44] = self._hw_reserved_b52
-            payload_0f[45] = self._hw_reserved_b53
-
-            pkt_0f = bytearray(65)
-            pkt_0f[0:9] = [0x00, 0x55, 0x0F, 0xAE, 0x00, 0x2E, 0x01, 0x01, 0x01]
-            pkt_0f[9:9 + 46] = payload_0f
-            pkt_0f[4] = sum(pkt_0f[5:65]) & 0xFF
+            pkt_0f = self._build_config_0f_packet()
 
             # 4. Build CMD 0x22 (0x42b910: Live DPI & LED stage)
             pkt_22 = self.build_packet(
@@ -1978,6 +2389,7 @@ class WorkerSignals(QObject):
     conflict_found = Signal(list)
     conflict_closed = Signal()
     shortcut_icon_done = Signal(bool, bool)
+    hw_dpi_changed = Signal(int)
 
 
 # ============================================================================
@@ -2084,6 +2496,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "fw_line": "الفيرموير: {fw}  •  السيريال: {sn}",
         "fw_unread": "غير مقروء",
         "btn_kill_orig": f"إغلاق برنامج {ltr('GamingMouse')} الأصلي",
+        "sensor_title": "إعدادات السنسور المتقدمة",
+        "sensor_desc": "تُكتب مباشرة في ذاكرة الماوس الداخلية عند الضغط على «حفظ وتطبيق في الماوس».",
+        "motion_sync_hdr": f"مزامنة الحركة ({ltr('Motion Sync')})",
+        "motion_sync_desc": "مزامنة دورة تحديث السنسور مع الـ USB لتحسين دقة وثبات التتبع.",
+        "angle_snap_hdr": f"محاذاة الزوايا ({ltr('Angle Snap')})",
+        "angle_snap_desc": "تصحيح الانحرافات الطفيفة عند رسم خطوط مستقيمة (مفيد للتصميم، يُفضّل إيقافه للألعاب).",
+        "ripple_hdr": f"تنعيم الاهتزاز ({ltr('Ripple Control')})",
+        "ripple_desc": f"تقليل التذبذب والاهتزاز الطفيف عند درجات {ltr('DPI')} المرتفعة جداً.",
+        "scroll_dir_hdr": f"اتجاه البكرة ({ltr('Scroll Direction')})",
+        "scroll_dir_desc": "التبديل بين التمرير الطبيعي للأمام أو المعكوس لبكرة الماوس.",
+        "scroll_dir_fwd": f"طبيعي ({ltr('Forward')})",
+        "scroll_dir_rev": f"معكوس ({ltr('Reverse')})",
         # Buttons tab
         "btn_section_title": "تخصيص أزرار الماوس السبعة",
         "btn_section_desc": "الأزرار الفعلية المدعومة في الفيرموير فقط — تُحفظ مباشرة في الذاكرة الداخلية للماوس.",
@@ -2128,12 +2552,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "dlg_settings_title": f"الإعدادات — {ltr('Aigo GM80 Plus')}",
         "dlg_settings_hdr": "إعدادات البرنامج",
         "set_nav_general": "عام",
+        "set_nav_win_mouse": "مؤشر ويندوز",
         "set_nav_appearance": "المظهر",
         "set_nav_wallpaper": "الخلفية",
         "set_nav_battery": "البطارية",
         "set_nav_icon": "أيقونة البرنامج",
-        "set_sec_general_desc": "سلوك النافذة والإغلاق والتشغيل في الخلفية.",
-        "set_sec_appearance_desc": "تخصيص مظهر التطبيق، لون التمييز، ولغة الواجهة فوراً بدون إعادة تشغيل.",
+        "set_sec_general_desc": "لغة التطبيق، سلوك النافذة والإغلاق، التشغيل في الخلفية، واستعادة ضبط المصنع.",
+        "set_sec_win_mouse_desc": "التحكم المباشر في إعدادات مؤشر وبكرة ويندوز من النظام دون تعديل ذاكرة الماوس.",
+        "set_sec_appearance_desc": "تخصيص مظهر التطبيق ولون التمييز فوراً بدون إعادة تشغيل.",
         "set_sec_wallpaper_desc": "خلفية اختيارية للنافذة مع تحكم كامل في التعتيم والتمويه وعتامة اللوحات.",
         "set_sec_battery_desc": "ضبط وتيرة الاستعلام المباشر عن نسبة الشحن من الماوس.",
         "set_sec_icon_desc": "تخصيص أيقونة النافذة وشريط المهام واختصار سطح المكتب.",
@@ -2149,6 +2575,26 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_lang_desc": "تبديل فوري بين العربية (من اليمين لليسار) والإنجليزية (من اليسار لليمين).",
         "set_bg_hdr": "التشغيل في الخلفية عند الإغلاق",
         "set_bg_hint": "عند الإيقاف (الافتراضي)، زر الإغلاق يخرج من البرنامج وشريط المهام نهائياً.",
+        "set_autostart_hdr": "التشغيل التلقائي مع ويندوز",
+        "set_autostart_hint": "فتح البرنامج تلقائياً عند تسجيل الدخول إلى ويندوز.",
+        "set_start_min_hdr": "البدء مصغراً في شريط المهام دائماً",
+        "set_start_min_hint": "تشغيل البرنامج صامتاً في شريط المهام دون فتح النافذة تلقائياً عند التشغيل.",
+        "set_factory_hdr": "استعادة ضبط المصنع للماوس",
+        "set_factory_hint": "إعادة جميع إعدادات الـ DPI والأزرار ومعدل الاستجابة والسنسور في ذاكرة الماوس إلى وضع المصنع.",
+        "set_factory_btn": "استعادة المصنع",
+        "factory_confirm_title": "تأكيد استعادة ضبط المصنع",
+        "factory_confirm_body": "سيتم إرجاع كافة إعدادات الماوس (الـ DPI، الأزرار، معدل الاستجابة، والسنسور) إلى حالة المصنع وحفظها في الذاكرة. هل تريد المتابعة؟",
+        "status_factory_running": "جاري استعادة ضبط المصنع في ذاكرة الماوس...",
+        "win_speed_hdr": f"سرعة المؤشر ({ltr('Mouse Movement Speed')})",
+        "win_speed_desc": "تحديد سرعة تحرك مؤشر ويندوز من 1 إلى 20 (الافتراضي 10).",
+        "win_epp_hdr": f"تحسين دقة المؤشر ({ltr('Enhance Pointer Precision')})",
+        "win_epp_desc": "تفعيل أو إيقاف تسارع مؤشر ويندوز التلقائي.",
+        "win_scroll_hdr": f"سرعة التمرير ({ltr('Scroll Speed')})",
+        "win_scroll_desc": "عدد الأسطر لكل لفة بكرة (1–10) أو تمرير شاشة كاملة في كل مرة.",
+        "win_scroll_lines": "{n} أسطر",
+        "win_scroll_screen": "شاشة كاملة كل مرة",
+        "win_dbl_hdr": f"سرعة النقر المزدوج ({ltr('Double-Click Speed')})",
+        "win_dbl_desc": "تحديد المهلة الزمنية بين النقرتين لاعتبارها نقراً مزدوجاً (الافتراضي 550ms).",
         "set_bat_hdr": "مؤقت فحص البطارية التلقائي",
         "set_bat_desc": "يفحص البطارية مباشرة عبر الهاردوير بدون أي تقطيع؛ اختر «يدوي فقط» لإيقاف الفحص التلقائي.",
         "set_ico_desc": f"يدعم صيغ {ltr('.ico, .png, .jpg, .webp')} ويحدّث اختصار سطح المكتب تلقائياً.",
@@ -2248,6 +2694,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_applying_rate": "جاري تطبيق معدل الاستجابة {rate}...",
         "status_bg_on": "تم تفعيل التشغيل في الخلفية.",
         "status_bg_off": "تم إيقاف التشغيل في الخلفية (إغلاق نهائي عند الضغط على X).",
+        "status_autostart_on": "تم تفعيل التشغيل التلقائي مع ويندوز.",
+        "status_autostart_off": "تم إيقاف التشغيل التلقائي مع ويندوز.",
+        "status_autostart_err": "تعذر تحديث إعداد التشغيل التلقائي في سجل ويندوز.",
+        "status_start_min_on": "تم تفعيل البدء المصغر في شريط المهام دائماً.",
+        "status_start_min_off": "تم إيقاف البدء المصغر (ستفتح النافذة عند التشغيل اليدوي).",
+        "dpi_hw_synced_status": "تمت مزامنة زر الـ DPI من الماوس — الدرجة {n} ({dpi})",
         "status_bat_manual": "تم ضبط فحص البطارية على الوضع اليدوي فقط.",
         "status_bat_interval": "تم ضبط الفحص التلقائي للبطارية: {label}.",
         "status_icon_ok": "تم تحديث أيقونة البرنامج بنجاح.",
@@ -2317,6 +2769,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "fw_line": "Firmware: {fw}  •  Serial: {sn}",
         "fw_unread": "Unread",
         "btn_kill_orig": "Close Official GamingMouse App",
+        "sensor_title": "Advanced Sensor Settings",
+        "sensor_desc": "Saved directly to mouse onboard memory when clicking Save to Onboard Memory.",
+        "motion_sync_hdr": "Motion Sync",
+        "motion_sync_desc": "Synchronize sensor refresh intervals with USB polling for smoother tracking.",
+        "angle_snap_hdr": "Angle Snap",
+        "angle_snap_desc": "Straighten slight hand jitter into straight lines (useful for design, off for gaming).",
+        "ripple_hdr": "Ripple Control",
+        "ripple_desc": "Reduce high-frequency cursor jitter at very high DPI stages.",
+        "scroll_dir_hdr": "Scroll Direction",
+        "scroll_dir_desc": "Switch between standard Forward scrolling or Reversed wheel direction.",
+        "scroll_dir_fwd": "Forward",
+        "scroll_dir_rev": "Reverse",
         # Buttons tab
         "btn_section_title": "7-Button Remapping",
         "btn_section_desc": "Only firmware-supported inputs — saved directly to mouse onboard flash memory.",
@@ -2361,12 +2825,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "dlg_settings_title": "Settings — Aigo GM80 Plus",
         "dlg_settings_hdr": "Application Settings",
         "set_nav_general": "General",
+        "set_nav_win_mouse": "Windows Mouse",
         "set_nav_appearance": "Appearance",
         "set_nav_wallpaper": "Wallpaper",
         "set_nav_battery": "Battery",
         "set_nav_icon": "App Icon",
-        "set_sec_general_desc": "Window close behavior and background tray operation.",
-        "set_sec_appearance_desc": "Customize theme mode, accent color, and interface language instantly with no restart.",
+        "set_sec_general_desc": "App language, window close behavior, startup options, and factory hardware reset.",
+        "set_sec_win_mouse_desc": "Control Windows pointer, scroll, and double-click settings directly via Windows API.",
+        "set_sec_appearance_desc": "Customize theme mode and accent color instantly with no restart.",
         "set_sec_wallpaper_desc": "Optional background wallpaper with dim, blur, fit mode, and panel opacity controls.",
         "set_sec_battery_desc": "Configure live hardware battery polling frequency.",
         "set_sec_icon_desc": "Customize window, system tray, and desktop shortcut icon.",
@@ -2378,10 +2844,30 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_accent_hdr": "Accent Color",
         "set_accent_desc": "Used for primary actions and active selections (hardware DPI LED colors stay independent).",
         "set_accent_pick": "Custom Color",
-        "set_lang_hdr": "Language",
+        "set_lang_hdr": "App Language",
         "set_lang_desc": "Switch instantly between Arabic (RTL) and English (LTR).",
         "set_bg_hdr": "Run in Background on Close",
         "set_bg_hint": "When off (default), clicking X exits the app and tray icon completely.",
+        "set_autostart_hdr": "Start with Windows",
+        "set_autostart_hint": "Automatically launch the application when signing in to Windows.",
+        "set_start_min_hdr": "Start minimized in tray",
+        "set_start_min_hint": "Always launch the app silently in the system tray without opening the main window.",
+        "set_factory_hdr": "Restore Factory Settings",
+        "set_factory_hint": "Reset all DPI, button, polling rate, and sensor settings in mouse memory to factory defaults.",
+        "set_factory_btn": "Restore Factory",
+        "factory_confirm_title": "Restore Factory Settings",
+        "factory_confirm_body": "This will reset all onboard mouse settings (DPI, buttons, polling rate, and sensor flags) to factory defaults. Continue?",
+        "status_factory_running": "Restoring factory settings to mouse memory...",
+        "win_speed_hdr": "Mouse Movement Speed",
+        "win_speed_desc": "Adjust Windows pointer movement speed from 1 to 20 (Default: 10).",
+        "win_epp_hdr": "Enhance Pointer Precision",
+        "win_epp_desc": "Enable or disable Windows pointer acceleration.",
+        "win_scroll_hdr": "Scroll Speed",
+        "win_scroll_desc": "Lines per wheel notch (1–10) or scroll one full screen at a time.",
+        "win_scroll_lines": "{n} lines",
+        "win_scroll_screen": "One Screen at a Time",
+        "win_dbl_hdr": "Double-Click Speed",
+        "win_dbl_desc": "Maximum interval between two clicks to register a double-click (Default: 550ms).",
         "set_bat_hdr": "Auto Battery Check Interval",
         "set_bat_desc": "Queries live mouse battery telemetry without stutter; choose Manual Only to disable automatic polling.",
         "set_ico_desc": "Supports .ico, .png, .jpg, and .webp images and updates your desktop shortcut icon automatically.",
@@ -2481,6 +2967,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_applying_rate": "Applying {rate} polling rate...",
         "status_bg_on": "Run in background enabled.",
         "status_bg_off": "Run in background disabled (X exits cleanly).",
+        "status_autostart_on": "Start with Windows enabled.",
+        "status_autostart_off": "Start with Windows disabled.",
+        "status_autostart_err": "Failed to update Start with Windows in Windows Registry.",
+        "status_start_min_on": "Start minimized in tray enabled.",
+        "status_start_min_off": "Start minimized in tray disabled (window opens on manual launch).",
+        "dpi_hw_synced_status": "Hardware DPI button synced — Stage {n} ({dpi})",
         "status_bat_manual": "Auto battery polling set to Manual Only.",
         "status_bat_interval": "Auto battery polling: {label}.",
         "status_icon_ok": "App icon updated.",
@@ -3311,6 +3803,7 @@ SVG_PATHS: dict[str, str] = {
     "sun": '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>',
     "moon": '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
     "monitor": '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+    "sliders": '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
     "x_circle": '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
 }
 
@@ -4684,17 +5177,49 @@ def load_game_icon_pixmap(icon_file: str, theme: dict[str, str], size: int = 52)
 # ============================================================================
 # WALLPAPER ENGINE (DEDICATED BACKGROUND WIDGET, SMART FILL, HIDPI, QMOVIE)
 # ============================================================================
-def load_wallpaper_pil(path: str) -> Image.Image | None:
-    """Load an image with EXIF transpose and max 3840px downscale; returns None on corrupt/unsupported."""
+def load_wallpaper_pil(path: str, target_w: int = 0, target_h: int = 0) -> Image.Image | None:
+    """
+    Load an image prescaled to target window dimensions via QImageReader.setScaledSize()
+    before decompressing into RAM; falls back to PIL if QImageReader cannot decode.
+    """
     if not path or not os.path.exists(path):
         return None
+    try:
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        orig = reader.size()
+        if target_w > 0 and target_h > 0 and orig.isValid() and orig.width() > 0 and orig.height() > 0:
+            tw = max(16, int(target_w))
+            th = max(16, int(target_h))
+            scaled = orig.scaled(QSize(tw, th), Qt.KeepAspectRatioByExpanding)
+            if scaled.width() > orig.width() or scaled.height() > orig.height():
+                scaled = orig
+            elif max(scaled.width(), scaled.height()) > max(tw, th) * 2:
+                # Guard against extreme panoramic aspect ratios blowing up the long side
+                scaled = orig.scaled(QSize(tw * 2, th * 2), Qt.KeepAspectRatio)
+            if scaled.width() > 0 and scaled.height() > 0:
+                reader.setScaledSize(scaled)
+        elif orig.isValid() and max(orig.width(), orig.height()) > WALLPAPER_MAX_DIMENSION:
+            reader.setScaledSize(orig.scaled(QSize(WALLPAPER_MAX_DIMENSION, WALLPAPER_MAX_DIMENSION), Qt.KeepAspectRatio))
+
+        qimg = reader.read()
+        if not qimg.isNull():
+            rgb_img = qimg.convertToFormat(QImage.Format_RGB888)
+            w, h = rgb_img.width(), rgb_img.height()
+            bpl = rgb_img.bytesPerLine()
+            raw_bytes = bytes(rgb_img.constBits())
+            return Image.frombytes("RGB", (w, h), raw_bytes, "raw", "RGB", bpl, 1)
+    except Exception:
+        pass
+
     try:
         with Image.open(path) as raw:
             im = ImageOps.exif_transpose(raw)
             if im.mode != "RGB":
                 im = im.convert("RGB")
-            if max(im.size) > WALLPAPER_MAX_DIMENSION:
-                im.thumbnail((WALLPAPER_MAX_DIMENSION, WALLPAPER_MAX_DIMENSION), Image.LANCZOS)
+            max_dim = max(target_w, target_h) if (target_w > 0 and target_h > 0) else WALLPAPER_MAX_DIMENSION
+            if max(im.size) > max_dim:
+                im.thumbnail((max_dim, max_dim), Image.LANCZOS)
             return im.copy()
     except Exception as ex:
         APP_LOG.warn(f"Wallpaper load failed ({os.path.basename(path)}): {ex}")
@@ -4863,7 +5388,7 @@ def make_wallpaper_thumbnail(
     clip.addRoundedRect(0, 0, w, h, 7, 7)
     painter.setClipPath(clip)
 
-    pil_im = load_wallpaper_pil(path)
+    pil_im = load_wallpaper_pil(path, w * 2, h * 2)
     if pil_im is not None:
         rendered = render_wallpaper_canvas(
             pil_im, w * 2, h * 2,
@@ -4896,14 +5421,14 @@ def make_wallpaper_thumbnail(
 
 class WallpaperBackgroundWidget(QWidget):
     """
-    Smooth 60fps Wallpaper Engine rendered via custom paintEvent (zero PIL work on UI thread during frames).
-    - Worker thread renders (image, size, fit, focus, blur, dim) once -> LRU QPixmap cache.
-    - Slideshow transitions blend ONLY two cached QPixmaps via QPropertyAnimation (500ms InOutCubic).
-    - Animated GIF / WebP frames are scaled once per size and cached in _movie_frame_cache.
-    - Automatically pauses animations & timers when hidden, minimized, or in tray.
+    Low-RAM Wallpaper Engine rendered via custom paintEvent:
+    - Holds ONLY the currently active QPixmap in memory (no multi-image/source cache).
+    - Prescales source images via QImageReader.setScaledSize() to window dimensions before decode.
+    - Releases previous QPixmap references and calls gc.collect() on switch, disable, or hide.
+    - Animated GIF / WebP retains only the single active scaled frame.
     """
     error_occurred = Signal(str)
-    _render_ready = Signal(int, object, QImage, float, bool)
+    _render_ready = Signal(int, QImage, float, bool)
     _render_failed = Signal(int, str, bool)
 
     def __init__(self, parent=None, is_preview: bool = False):
@@ -4924,10 +5449,8 @@ class WallpaperBackgroundWidget(QWidget):
         self._active_path = ""
         self._current_pixmap: QPixmap | None = None
         self._prev_pixmap: QPixmap | None = None
+        self._current_sig = None
         self._fade_opacity = 1.0
-        self._pixmap_cache: dict[tuple, QPixmap] = {}
-        self._source_pil_cache: dict[str, Image.Image] = {}
-        self._pil_lock = threading.Lock()
         self._render_gen = 0
 
         self._fade_anim = QPropertyAnimation(self, b"fadeOpacity", self)
@@ -4937,7 +5460,8 @@ class WallpaperBackgroundWidget(QWidget):
 
         self._movie: QMovie | None = None
         self._movie_path = ""
-        self._movie_frame_cache: dict[int, QPixmap] = {}
+        self._movie_current_frame: QPixmap | None = None
+        self._movie_current_fnum = -1
         self._movie_cache_sig = None
         self._visibility_paused = False
 
@@ -4967,7 +5491,14 @@ class WallpaperBackgroundWidget(QWidget):
     def _on_fade_finished(self):
         self._prev_pixmap = None
         self._fade_opacity = 1.0
+        gc.collect()
         self.update()
+
+    def _clear_static_pixmaps(self):
+        self._current_pixmap = None
+        self._prev_pixmap = None
+        self._current_sig = None
+        gc.collect()
 
     def apply_config(self, config: dict, bg_hex: str | None = None):
         if bg_hex:
@@ -4995,8 +5526,7 @@ class WallpaperBackgroundWidget(QWidget):
             self._slideshow_timer.stop()
             self._stop_movie()
             self._active_path = ""
-            self._current_pixmap = None
-            self._prev_pixmap = None
+            self._clear_static_pixmaps()
             self.update()
             return
 
@@ -5004,14 +5534,14 @@ class WallpaperBackgroundWidget(QWidget):
             self._fade_anim.stop()
             self._slideshow_timer.stop()
             self._active_path = ""
-            self._current_pixmap = None
-            self._prev_pixmap = None
+            self._clear_static_pixmaps()
             self._invalidate_movie_cache()
             target = resolve_wallpaper_path(self._config["file"])
             if not target or not is_animated_image_file(target):
                 anims = list_wallpaper_files(only_animated=True)
                 target = anims[0] if anims else ""
-            if target:
+            self._active_path = target
+            if target and not (self._visibility_paused and not self._is_preview):
                 self._start_movie(target)
             else:
                 self._stop_movie()
@@ -5031,8 +5561,7 @@ class WallpaperBackgroundWidget(QWidget):
                 self._request_render(target, animate_transition=(changed_file and self._current_pixmap is not None))
             else:
                 self._active_path = ""
-                self._current_pixmap = None
-                self._prev_pixmap = None
+                self._clear_static_pixmaps()
                 self.update()
             return
 
@@ -5049,8 +5578,7 @@ class WallpaperBackgroundWidget(QWidget):
             target = self._slideshow_files[self._slideshow_idx % len(self._slideshow_files)]
             self._request_render(target, animate_transition=False)
         else:
-            self._current_pixmap = None
-            self._prev_pixmap = None
+            self._clear_static_pixmaps()
             self.update()
 
         if not self._is_preview and len(self._slideshow_files) >= 2 and not self._visibility_paused:
@@ -5061,9 +5589,7 @@ class WallpaperBackgroundWidget(QWidget):
             self._slideshow_timer.stop()
 
     def reload_folder(self):
-        self._pixmap_cache.clear()
-        with self._pil_lock:
-            self._source_pil_cache.clear()
+        self._clear_static_pixmaps()
         mode = self._config["mode"]
         if mode == "slideshow":
             self._reload_slideshow_queue(prefer_file=self._config["file"])
@@ -5094,7 +5620,7 @@ class WallpaperBackgroundWidget(QWidget):
         nxt = self._slideshow_files[self._slideshow_idx]
         self._request_render(nxt, animate_transition=True)
 
-    def _make_cache_key(self, path: str, w: int, h: int, dpr: float) -> tuple:
+    def _make_render_sig(self, path: str, w: int, h: int, dpr: float) -> tuple:
         return (
             path, w, h, round(dpr, 2),
             self._config["fit"], self._config["focus"],
@@ -5105,17 +5631,20 @@ class WallpaperBackgroundWidget(QWidget):
         w = max(16, self.width())
         h = max(16, self.height())
         dpr = max(1.0, float(self.devicePixelRatioF()))
-        key = self._make_cache_key(path, w, h, dpr)
+        sig = self._make_render_sig(path, w, h, dpr)
         self._active_path = path
 
-        # Instant cache hit -> zero thread overhead, immediate 60fps crossfade!
-        cached = self._pixmap_cache.get(key)
-        if cached is not None:
-            self._apply_rendered_pixmap(cached, animate_transition)
+        # Already showing this exact rendered wallpaper at current size/settings
+        if self._current_pixmap is not None and self._current_sig == sig:
+            return
+
+        # Skip rendering while hidden in tray; restore will render on demand
+        if self._visibility_paused and not self._is_preview:
             return
 
         self._render_gen += 1
         gen = self._render_gen
+        self._current_sig = sig
         pw, ph = int(round(w * dpr)), int(round(h * dpr))
         fit = self._config["fit"]
         focus = self._config["focus"]
@@ -5126,14 +5655,13 @@ class WallpaperBackgroundWidget(QWidget):
 
         threading.Thread(
             target=self._render_worker,
-            args=(gen, key, path, pw, ph, dpr, fit, focus, blur, dim, bg_rgb, animate_transition, is_slide),
+            args=(gen, path, pw, ph, dpr, fit, focus, blur, dim, bg_rgb, animate_transition, is_slide),
             daemon=True,
         ).start()
 
     def _render_worker(
         self,
         gen: int,
-        key: tuple,
         path: str,
         pw: int,
         ph: int,
@@ -5147,20 +5675,13 @@ class WallpaperBackgroundWidget(QWidget):
         is_slide: bool,
     ):
         try:
-            with self._pil_lock:
-                src = self._source_pil_cache.get(path)
+            src = load_wallpaper_pil(path, pw, ph)
             if src is None:
-                src = load_wallpaper_pil(path)
-                if src is None:
-                    try:
-                        self._render_failed.emit(gen, path, is_slide)
-                    except RuntimeError:
-                        pass
-                    return
-                with self._pil_lock:
-                    if len(self._source_pil_cache) >= 6:
-                        self._source_pil_cache.pop(next(iter(self._source_pil_cache)))
-                    self._source_pil_cache[path] = src
+                try:
+                    self._render_failed.emit(gen, path, is_slide)
+                except RuntimeError:
+                    pass
+                return
 
             rendered = render_wallpaper_canvas(
                 src, pw, ph,
@@ -5170,9 +5691,11 @@ class WallpaperBackgroundWidget(QWidget):
                 bg_rgb=bg_rgb,
                 focus=focus,
             )
+            del src
             qimg = _pil_rgb_to_qimage(rendered)
+            del rendered
             try:
-                self._render_ready.emit(gen, key, qimg, dpr, animate_transition)
+                self._render_ready.emit(gen, qimg, dpr, animate_transition)
             except RuntimeError:
                 pass
         except Exception as ex:
@@ -5182,14 +5705,11 @@ class WallpaperBackgroundWidget(QWidget):
             except RuntimeError:
                 pass
 
-    def _on_render_ready(self, gen: int, key: tuple, qimg: QImage, dpr: float, animate_transition: bool):
-        pm = QPixmap.fromImage(qimg)
-        pm.setDevicePixelRatio(max(1.0, float(dpr)))
-        if len(self._pixmap_cache) >= WALLPAPER_CACHE_LIMIT:
-            self._pixmap_cache.pop(next(iter(self._pixmap_cache)))
-        self._pixmap_cache[key] = pm
+    def _on_render_ready(self, gen: int, qimg: QImage, dpr: float, animate_transition: bool):
         if gen != self._render_gen:
             return
+        pm = QPixmap.fromImage(qimg)
+        pm.setDevicePixelRatio(max(1.0, float(dpr)))
         self._apply_rendered_pixmap(pm, animate_transition)
 
     def _on_render_failed(self, gen: int, path: str, is_slide: bool):
@@ -5221,6 +5741,7 @@ class WallpaperBackgroundWidget(QWidget):
             self._prev_pixmap = None
             self._current_pixmap = pm
             self._fade_opacity = 1.0
+            gc.collect()
             self.update()
 
     def _on_resize_debounced(self):
@@ -5231,7 +5752,8 @@ class WallpaperBackgroundWidget(QWidget):
             self.update()
 
     def _invalidate_movie_cache(self):
-        self._movie_frame_cache.clear()
+        self._movie_current_frame = None
+        self._movie_current_fnum = -1
         self._movie_cache_sig = None
 
     def _start_movie(self, path: str):
@@ -5276,8 +5798,15 @@ class WallpaperBackgroundWidget(QWidget):
         self._visibility_paused = bool(paused)
         if self._visibility_paused:
             self._fade_anim.stop()
-            self._prev_pixmap = None
             self._fade_opacity = 1.0
+            self._stop_movie()
+            self._clear_static_pixmaps()
+            self._invalidate_movie_cache()
+        else:
+            if self._config["mode"] in ("static", "slideshow") and self._active_path and self._current_pixmap is None:
+                self._request_render(self._active_path, animate_transition=False)
+            elif self._config["mode"] == "animated" and self._active_path and self._movie is None:
+                self._start_movie(self._active_path)
         if self._movie is not None:
             self._movie.setPaused(self._visibility_paused or not self._config["animation"])
         if self._config["mode"] == "slideshow" and not self._is_preview:
@@ -5291,7 +5820,7 @@ class WallpaperBackgroundWidget(QWidget):
         self._resize_timer.stop()
         self._slideshow_timer.stop()
         self._stop_movie()
-        self._pixmap_cache.clear()
+        self._clear_static_pixmaps()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -5303,13 +5832,10 @@ class WallpaperBackgroundWidget(QWidget):
             return None
         w, h = max(16, self.width()), max(16, self.height())
         sig = (self._movie_path, w, h, self._config["fit"], self._config["focus"], self._config["dim"], self._bg_hex)
-        if sig != self._movie_cache_sig:
-            self._movie_frame_cache.clear()
-            self._movie_cache_sig = sig
         fnum = self._movie.currentFrameNumber()
-        cached = self._movie_frame_cache.get(fnum)
-        if cached is not None:
-            return cached
+        if sig == self._movie_cache_sig and fnum == self._movie_current_fnum and self._movie_current_frame is not None:
+            return self._movie_current_frame
+        self._movie_cache_sig = sig
 
         raw = self._movie.currentPixmap()
         if raw.isNull():
@@ -5356,8 +5882,8 @@ class WallpaperBackgroundWidget(QWidget):
             p.fillRect(0, 0, w, h, QColor(0, 0, 0, int(round(dim * 2.55))))
         p.end()
 
-        if len(self._movie_frame_cache) < WALLPAPER_MOVIE_CACHE_LIMIT:
-            self._movie_frame_cache[fnum] = out
+        self._movie_current_frame = out
+        self._movie_current_fnum = fnum
         return out
 
     def paintEvent(self, event):
@@ -5944,12 +6470,13 @@ class WallpaperSettingsWidget(QWidget):
 # ============================================================================
 class SettingsDialog(QDialog):
     """
-    Sidebar-navigated Settings dialog with 5 sections:
-      0: General      1: Appearance      2: Wallpaper      3: Battery      4: App Icon
+    Sidebar-navigated Settings dialog with 6 sections:
+      0: General  1: Windows Mouse  2: Appearance  3: Wallpaper  4: Battery  5: App Icon
     Instant visual apply, RTL/LTR mirroring, keyboard focus order, tooltips, and per-section reset.
     """
     SECTIONS = (
         ("general",    "set_nav_general",    "set_sec_general_desc",    "settings"),
+        ("win_mouse",  "set_nav_win_mouse",  "set_sec_win_mouse_desc",  "sliders"),
         ("appearance", "set_nav_appearance", "set_sec_appearance_desc", "palette"),
         ("wallpaper",  "set_nav_wallpaper",  "set_sec_wallpaper_desc",  "image"),
         ("battery",    "set_nav_battery",    "set_sec_battery_desc",    "battery"),
@@ -6058,6 +6585,7 @@ class SettingsDialog(QDialog):
 
         self.pages_stack = QStackedWidget()
         self.pages_stack.addWidget(self._build_general_page())
+        self.pages_stack.addWidget(self._build_win_mouse_page())
         self.pages_stack.addWidget(self._build_appearance_page())
         self.pages_stack.addWidget(self._build_wallpaper_page())
         self.pages_stack.addWidget(self._build_battery_page())
@@ -6093,13 +6621,152 @@ class SettingsDialog(QDialog):
         self.setTabOrder(self.btn_reset_sec, self.btn_dlg_close)
 
     def _build_general_page(self) -> QWidget:
-        page, lay, _, _ = self._make_section_page()
+        page, outer_lay, _, _ = self._make_section_page()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+
+        holder = QWidget()
+        lay = QVBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 4, 0)
+        lay.setSpacing(SP["md"])
+
+        # App Language card
+        self.cmb_lang = QComboBox()
+        self.cmb_lang.setMinimumWidth(186)
+        self.cmb_lang.addItems([f"العربية {ltr('(Arabic)')}", "English"])
+        self.cmb_lang.setCurrentIndex(1 if self.win.lang == "en" else 0)
+        self.cmb_lang.currentIndexChanged.connect(self._on_lang_combo)
+        c_lang, self.lbl_lang_hdr, self.lbl_lang_desc, _ = self._make_option_card(self.cmb_lang)
+        lay.addWidget(c_lang)
 
         self.chk_bg = ToggleSwitch(self, self.win.theme)
         self.chk_bg.setChecked(self.win.run_in_background)
         self.chk_bg.toggled.connect(self._on_bg_toggled)
         c_bg, self.lbl_bg_hdr, self.lbl_bg_hint, _ = self._make_option_card(self.chk_bg)
         lay.addWidget(c_bg)
+
+        self.chk_autostart = ToggleSwitch(self, self.win.theme)
+        self.chk_autostart.setChecked(self.win.sync_start_with_windows_from_registry())
+        self.chk_autostart.toggled.connect(self._on_autostart_toggled)
+        c_auto, self.lbl_autostart_hdr, self.lbl_autostart_hint, _ = self._make_option_card(self.chk_autostart)
+        lay.addWidget(c_auto)
+
+        self.chk_start_min = ToggleSwitch(self, self.win.theme)
+        self.chk_start_min.setChecked(self.win.start_minimized_in_tray)
+        self.chk_start_min.toggled.connect(self._on_start_min_toggled)
+        c_smin, self.lbl_start_min_hdr, self.lbl_start_min_hint, _ = self._make_option_card(self.chk_start_min)
+        lay.addWidget(c_smin)
+
+        self.btn_factory_reset = QPushButton()
+        self.btn_factory_reset.setObjectName("DangerBtn")
+        self.btn_factory_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_factory_reset.clicked.connect(self._on_factory_reset_clicked)
+        c_fac, self.lbl_factory_hdr, self.lbl_factory_hint, _ = self._make_option_card(self.btn_factory_reset)
+        lay.addWidget(c_fac)
+
+        lay.addStretch()
+        scroll.setWidget(holder)
+        outer_lay.addWidget(scroll, 1)
+        return page
+
+    def _build_win_mouse_page(self) -> QWidget:
+        page, lay, _, _ = self._make_section_page()
+
+        # 1. Mouse Movement Speed (1..20)
+        c_spd = QFrame()
+        c_spd.setObjectName("SubCard")
+        spd_lay = QVBoxLayout(c_spd)
+        spd_lay.setContentsMargins(SP["lg"], SP["md"], SP["lg"], SP["md"])
+        spd_lay.setSpacing(SP["xs"])
+        self.lbl_win_spd_hdr = QLabel()
+        self.lbl_win_spd_hdr.setObjectName("SectionTitle")
+        self.lbl_win_spd_desc = QLabel()
+        self.lbl_win_spd_desc.setObjectName("SubtitleLabel")
+        self.lbl_win_spd_desc.setWordWrap(True)
+        spd_lay.addWidget(self.lbl_win_spd_hdr)
+        spd_lay.addWidget(self.lbl_win_spd_desc)
+
+        spd_row = QHBoxLayout()
+        spd_row.setSpacing(SP["md"])
+        self.sl_win_speed = QSlider(Qt.Horizontal)
+        self.sl_win_speed.setRange(1, 20)
+        self.sl_win_speed.valueChanged.connect(self._on_win_speed_changed)
+        spd_row.addWidget(self.sl_win_speed, 1)
+        self.lbl_win_spd_val = QLabel("10")
+        self.lbl_win_spd_val.setObjectName("MonoPill")
+        self.lbl_win_spd_val.setFixedWidth(74)
+        self.lbl_win_spd_val.setAlignment(Qt.AlignCenter)
+        spd_row.addWidget(self.lbl_win_spd_val)
+        spd_lay.addLayout(spd_row)
+        lay.addWidget(c_spd)
+
+        # 2. Enhance Pointer Precision
+        self.chk_win_epp = ToggleSwitch(self, self.win.theme)
+        self.chk_win_epp.toggled.connect(self._on_win_epp_toggled)
+        c_epp, self.lbl_win_epp_hdr, self.lbl_win_epp_desc, _ = self._make_option_card(self.chk_win_epp)
+        lay.addWidget(c_epp)
+
+        # 3. Scroll Speed (1..10 lines or One Screen at a Time)
+        c_scr = QFrame()
+        c_scr.setObjectName("SubCard")
+        scr_lay = QVBoxLayout(c_scr)
+        scr_lay.setContentsMargins(SP["lg"], SP["md"], SP["lg"], SP["md"])
+        scr_lay.setSpacing(SP["sm"])
+        self.lbl_win_scr_hdr = QLabel()
+        self.lbl_win_scr_hdr.setObjectName("SectionTitle")
+        self.lbl_win_scr_desc = QLabel()
+        self.lbl_win_scr_desc.setObjectName("SubtitleLabel")
+        self.lbl_win_scr_desc.setWordWrap(True)
+        scr_lay.addWidget(self.lbl_win_scr_hdr)
+        scr_lay.addWidget(self.lbl_win_scr_desc)
+
+        scr_row = QHBoxLayout()
+        scr_row.setSpacing(SP["md"])
+        self.cmb_win_scroll = QComboBox()
+        self.cmb_win_scroll.setMinimumWidth(140)
+        self.cmb_win_scroll.currentIndexChanged.connect(self._on_win_scroll_changed)
+        scr_row.addWidget(self.cmb_win_scroll)
+        scr_row.addStretch()
+        self.lbl_win_scr_screen = QLabel()
+        self.lbl_win_scr_screen.setObjectName("SubtitleLabel")
+        scr_row.addWidget(self.lbl_win_scr_screen)
+        self.chk_win_screen = ToggleSwitch(self, self.win.theme)
+        self.chk_win_screen.toggled.connect(self._on_win_scroll_changed)
+        scr_row.addWidget(self.chk_win_screen)
+        scr_lay.addLayout(scr_row)
+        lay.addWidget(c_scr)
+
+        # 4. Double-Click Speed (200..900 ms)
+        c_dbl = QFrame()
+        c_dbl.setObjectName("SubCard")
+        dbl_lay = QVBoxLayout(c_dbl)
+        dbl_lay.setContentsMargins(SP["lg"], SP["md"], SP["lg"], SP["md"])
+        dbl_lay.setSpacing(SP["xs"])
+        self.lbl_win_dbl_hdr = QLabel()
+        self.lbl_win_dbl_hdr.setObjectName("SectionTitle")
+        self.lbl_win_dbl_desc = QLabel()
+        self.lbl_win_dbl_desc.setObjectName("SubtitleLabel")
+        self.lbl_win_dbl_desc.setWordWrap(True)
+        dbl_lay.addWidget(self.lbl_win_dbl_hdr)
+        dbl_lay.addWidget(self.lbl_win_dbl_desc)
+
+        dbl_row = QHBoxLayout()
+        dbl_row.setSpacing(SP["md"])
+        self.sl_win_dbl = QSlider(Qt.Horizontal)
+        self.sl_win_dbl.setRange(200, 900)
+        self.sl_win_dbl.setSingleStep(10)
+        self.sl_win_dbl.valueChanged.connect(self._on_win_dbl_changed)
+        dbl_row.addWidget(self.sl_win_dbl, 1)
+        self.lbl_win_dbl_val = QLabel("550 ms")
+        self.lbl_win_dbl_val.setObjectName("MonoPill")
+        self.lbl_win_dbl_val.setFixedWidth(84)
+        self.lbl_win_dbl_val.setAlignment(Qt.AlignCenter)
+        dbl_row.addWidget(self.lbl_win_dbl_val)
+        dbl_lay.addLayout(dbl_row)
+        lay.addWidget(c_dbl)
 
         lay.addStretch()
         return page
@@ -6144,15 +6811,6 @@ class SettingsDialog(QDialog):
         self.accent_picker.accent_changed.connect(self._on_accent_changed)
         acc_lay.addWidget(self.accent_picker)
         lay.addWidget(c_acc)
-
-        # Language card
-        self.cmb_lang = QComboBox()
-        self.cmb_lang.setMinimumWidth(186)
-        self.cmb_lang.addItems([f"العربية {ltr('(Arabic)')}", "English"])
-        self.cmb_lang.setCurrentIndex(1 if self.win.lang == "en" else 0)
-        self.cmb_lang.currentIndexChanged.connect(self._on_lang_combo)
-        c_lang, self.lbl_lang_hdr, self.lbl_lang_desc, _ = self._make_option_card(self.cmb_lang)
-        lay.addWidget(c_lang)
 
         lay.addStretch()
         return page
@@ -6350,6 +7008,64 @@ class SettingsDialog(QDialog):
         self.chk_bg.setChecked(self.win.run_in_background)
         self.chk_bg.blockSignals(False)
 
+        actual_autostart = self.win.sync_start_with_windows_from_registry()
+        self.lbl_autostart_hdr.setText(tr("set_autostart_hdr", lg))
+        self.lbl_autostart_hint.setText(tr("set_autostart_hint", lg))
+        self.chk_autostart.set_theme(solid_t)
+        self.chk_autostart.blockSignals(True)
+        self.chk_autostart.setChecked(actual_autostart)
+        self.chk_autostart.blockSignals(False)
+
+        self.lbl_start_min_hdr.setText(tr("set_start_min_hdr", lg))
+        self.lbl_start_min_hint.setText(tr("set_start_min_hint", lg))
+        self.chk_start_min.set_theme(solid_t)
+        self.chk_start_min.blockSignals(True)
+        self.chk_start_min.setChecked(self.win.start_minimized_in_tray)
+        self.chk_start_min.blockSignals(False)
+
+        self.lbl_factory_hdr.setText(tr("set_factory_hdr", lg))
+        self.lbl_factory_hint.setText(tr("set_factory_hint", lg))
+        self.btn_factory_reset.setText(tr("set_factory_btn", lg))
+        self.btn_factory_reset.setIcon(svg_icon("rotate_ccw", solid_t["danger"], 14))
+
+        # Windows Mouse System Settings (live read from Win32 API)
+        wm = get_windows_mouse_settings()
+        self.lbl_win_spd_hdr.setText(tr("win_speed_hdr", lg))
+        self.lbl_win_spd_desc.setText(tr("win_speed_desc", lg))
+        self.sl_win_speed.blockSignals(True)
+        self.sl_win_speed.setValue(wm["speed"])
+        self.sl_win_speed.blockSignals(False)
+        self.lbl_win_spd_val.setText(ltr(str(wm["speed"])))
+
+        self.lbl_win_epp_hdr.setText(tr("win_epp_hdr", lg))
+        self.lbl_win_epp_desc.setText(tr("win_epp_desc", lg))
+        self.chk_win_epp.set_theme(solid_t)
+        self.chk_win_epp.blockSignals(True)
+        self.chk_win_epp.setChecked(wm["enhance_precision"])
+        self.chk_win_epp.blockSignals(False)
+
+        self.lbl_win_scr_hdr.setText(tr("win_scroll_hdr", lg))
+        self.lbl_win_scr_desc.setText(tr("win_scroll_desc", lg))
+        self.lbl_win_scr_screen.setText(tr("win_scroll_screen", lg))
+        self.cmb_win_scroll.blockSignals(True)
+        self.cmb_win_scroll.clear()
+        for n in range(1, 11):
+            self.cmb_win_scroll.addItem(tr("win_scroll_lines", lg, n=n), n)
+        self.cmb_win_scroll.setCurrentIndex(max(0, min(9, wm["scroll_lines"] - 1)))
+        self.cmb_win_scroll.setEnabled(not wm["scroll_one_screen"])
+        self.cmb_win_scroll.blockSignals(False)
+        self.chk_win_screen.set_theme(solid_t)
+        self.chk_win_screen.blockSignals(True)
+        self.chk_win_screen.setChecked(wm["scroll_one_screen"])
+        self.chk_win_screen.blockSignals(False)
+
+        self.lbl_win_dbl_hdr.setText(tr("win_dbl_hdr", lg))
+        self.lbl_win_dbl_desc.setText(tr("win_dbl_desc", lg))
+        self.sl_win_dbl.blockSignals(True)
+        self.sl_win_dbl.setValue(wm["double_click_ms"])
+        self.sl_win_dbl.blockSignals(False)
+        self.lbl_win_dbl_val.setText(ltr(f"{wm['double_click_ms']} ms"))
+
         # Appearance
         self.lbl_theme_hdr.setText(tr("set_theme_hdr", lg))
         self.lbl_theme_desc.setText(tr("set_theme_desc", lg))
@@ -6444,13 +7160,20 @@ class SettingsDialog(QDialog):
         sec_id, nav_key, _, _ = self.SECTIONS[idx]
         if sec_id == "general":
             self.win.set_run_in_background(DEFAULT_SETTINGS["run_in_background"])
+            self.win.set_start_with_windows(DEFAULT_SETTINGS["start_with_windows"])
+            self.win.set_start_minimized_in_tray(DEFAULT_SETTINGS["start_minimized_in_tray"])
+            if self.win.lang != DEFAULT_SETTINGS["language"]:
+                self.win.set_language(DEFAULT_SETTINGS["language"])
+        elif sec_id == "win_mouse":
+            set_windows_mouse_speed(10)
+            set_windows_enhance_precision(True)
+            set_windows_scroll_speed(3, False)
+            set_windows_double_click_ms(550)
         elif sec_id == "appearance":
             self.win.theme_mode = DEFAULT_SETTINGS["theme_mode"]
             self.win.accent_color = DEFAULT_SETTINGS["accent_color"]
             self.win._save_current_settings()
             self.win._apply_theme()
-            if self.win.lang != DEFAULT_SETTINGS["language"]:
-                self.win.set_language(DEFAULT_SETTINGS["language"])
         elif sec_id == "wallpaper":
             self.win.update_wallpaper_settings(
                 mode=DEFAULT_SETTINGS["wallpaper_mode"],
@@ -6520,6 +7243,44 @@ class SettingsDialog(QDialog):
 
     def _on_bg_toggled(self, checked: bool):
         self.win.set_run_in_background(checked)
+
+    def _on_autostart_toggled(self, checked: bool):
+        ok = self.win.set_start_with_windows(checked)
+        if not ok:
+            self.chk_autostart.blockSignals(True)
+            self.chk_autostart.setChecked(self.win.start_with_windows)
+            self.chk_autostart.blockSignals(False)
+
+    def _on_start_min_toggled(self, checked: bool):
+        self.win.set_start_minimized_in_tray(checked)
+
+    def _on_factory_reset_clicked(self):
+        lg = self.win.lang
+        ans = QMessageBox.question(
+            self,
+            tr("factory_confirm_title", lg),
+            tr("factory_confirm_body", lg),
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if ans == QMessageBox.Yes:
+            self.win.trigger_factory_reset()
+
+    def _on_win_speed_changed(self, val: int):
+        self.lbl_win_spd_val.setText(ltr(str(val)))
+        set_windows_mouse_speed(val)
+
+    def _on_win_epp_toggled(self, checked: bool):
+        set_windows_enhance_precision(checked)
+
+    def _on_win_scroll_changed(self, *_args):
+        one_scr = self.chk_win_screen.isChecked()
+        self.cmb_win_scroll.setEnabled(not one_scr)
+        lines = self.cmb_win_scroll.currentData() or (self.cmb_win_scroll.currentIndex() + 1)
+        set_windows_scroll_speed(int(lines), one_scr)
+
+    def _on_win_dbl_changed(self, val: int):
+        self.lbl_win_dbl_val.setText(ltr(f"{val} ms"))
+        set_windows_double_click_ms(val)
 
     def _on_bat_combo(self, idx: int):
         if 0 <= idx < len(BAT_POLL_OPTIONS):
@@ -6928,11 +7689,12 @@ class GameProfileEditorDialog(QDialog):
 # MAIN WINDOW (PHASE 1: CLEAN DESIGN SYSTEM, SOLID THEME, SVG ICONS, DEV LOG)
 # ============================================================================
 class GM80PlusGlassWindow(QMainWindow):
-    def __init__(self, driver: YJXGM80PlusDriver, ui_font: str = "Segoe UI"):
+    def __init__(self, driver: YJXGM80PlusDriver, ui_font: str = "Segoe UI", host: "AppTrayHost | None" = None):
         super().__init__()
         self.driver = driver
         self.ui_font = ui_font
-        self.settings = load_settings()
+        self.host = host
+        self.settings = dict(host.settings) if host is not None else load_settings()
         self.lang = self.settings.get("language", "ar")
         self.theme_mode = self.settings.get("theme_mode", "dark")
         self.accent_color = self.settings.get("accent_color", "#3B82F6")
@@ -6960,10 +7722,14 @@ class GM80PlusGlassWindow(QMainWindow):
         self.driver.lang = self.lang
 
         self.run_in_background = bool(self.settings.get("run_in_background", False))
+        self.start_with_windows = get_windows_autostart_enabled()
+        self.start_minimized_in_tray = bool(self.settings.get("start_minimized_in_tray", True))
+        if self.settings.get("start_with_windows") != self.start_with_windows:
+            self.settings["start_with_windows"] = self.start_with_windows
+            save_settings(self.settings)
         self.bat_poll_seconds = int(self.settings.get("battery_poll_seconds", 180))
-        self._manual_poll_pending = False
 
-        # Game Profiles state
+        # Game Profiles state (mirrored with AppTrayHost)
         self.game_profiles = [dict(p) for p in self.settings.get("game_profiles", [])]
         dp_raw = self.settings.get("default_profile", {})
         self.default_profile = {
@@ -6971,34 +7737,8 @@ class GM80PlusGlassWindow(QMainWindow):
             "polling_rate": dp_raw.get("polling_rate", "500 Hz") if dp_raw.get("polling_rate") in POLLING_RATES else "500 Hz",
         }
         self.game_exit_delay_sec = max(0, min(300, int(self.settings.get("game_exit_delay_sec", 30))))
-        self.active_game_profile_id = None
-        self.exit_countdown_sec = 0
-        self._last_applied_hw_tuple = None
-        self._game_hw_busy = False
-        self._poll_busy = False
-        self._hw_read_busy = False
-        self._hw_apply_busy = False
-        self._hotplug_busy = False
-        self._conflict_busy = False
         self._closing = False
         self._game_card_status_lbls = {}
-        self._last_device_signature = None
-
-        try:
-            self._show_msg_id = ctypes.windll.user32.RegisterWindowMessageW(SHOW_WINDOW_MSG_NAME)
-        except Exception as ex:
-            APP_LOG.warn(f"RegisterWindowMessageW failed: {ex}")
-            self._show_msg_id = 0
-
-        self.signals = WorkerSignals()
-        self.signals.poll_done.connect(self._on_poll_done)
-        self.signals.apply_done.connect(self._on_apply_done)
-        self.signals.init_read_done.connect(self._on_init_read_done)
-        self.signals.game_profile_done.connect(self._on_game_profile_done)
-        self.signals.hotplug_changed.connect(self._on_hotplug_changed)
-        self.signals.conflict_found.connect(self._on_conflict_found)
-        self.signals.conflict_closed.connect(self._on_conflict_closed)
-        self.signals.shortcut_icon_done.connect(self._on_shortcut_icon_done)
 
         self.resize(1000, 680)
         self.setMinimumSize(860, 600)
@@ -7006,31 +7746,12 @@ class GM80PlusGlassWindow(QMainWindow):
         self._apply_window_and_app_icon()
 
         self._build_ui()
-        self._setup_tray()
         self.toast = ToastBanner(self)
 
         self._apply_theme()
         self._apply_language()
         self._sync_ui_from_driver()
 
-        # Timers
-        self.battery_timer = QTimer(self)
-        self.battery_timer.timeout.connect(lambda: self.trigger_battery_poll(manual=False))
-        if self.bat_poll_seconds > 0:
-            self.battery_timer.start(self.bat_poll_seconds * 1000)
-
-        self.hotplug_timer = QTimer(self)
-        self.hotplug_timer.timeout.connect(self._check_hotplug_transition)
-        self.hotplug_timer.start(HOTPLUG_CHECK_INTERVAL_MS)
-
-        self.game_monitor_timer = QTimer(self)
-        self.game_monitor_timer.timeout.connect(self._poll_foreground_game)
-        self.game_monitor_timer.start(GAME_POLL_INTERVAL_MS)
-
-        self.game_countdown_timer = QTimer(self)
-        self.game_countdown_timer.timeout.connect(self._tick_game_exit_countdown)
-
-        # Startup checks
         self.left_btn_locked = True
         self._app_filter_installed = False
         app_inst = QApplication.instance()
@@ -7038,9 +7759,13 @@ class GM80PlusGlassWindow(QMainWindow):
             app_inst.installEventFilter(self)
             self._app_filter_installed = True
 
-        QTimer.singleShot(300, self._check_driver_conflict)
-        QTimer.singleShot(450, self._trigger_initial_hw_read)
-        QTimer.singleShot(850, lambda: self.trigger_battery_poll(manual=False))
+    @property
+    def active_game_profile_id(self) -> str | None:
+        return self.host.active_game_profile_id if self.host is not None else None
+
+    @property
+    def exit_countdown_sec(self) -> int:
+        return self.host.exit_countdown_sec if self.host is not None else 0
 
     def eventFilter(self, obj, event):
         """Live physical mouse button & scroll feedback on the GM80 Plus diagram when Buttons tab is active."""
@@ -7082,17 +7807,6 @@ class GM80PlusGlassWindow(QMainWindow):
                         self._show_mouse_viz_feedback(6)
         return super().eventFilter(obj, event)
 
-    def nativeEvent(self, eventType, message):
-        try:
-            if self._show_msg_id:
-                msg = wintypes.MSG.from_address(int(message))
-                if msg.message == self._show_msg_id:
-                    QTimer.singleShot(0, self.restore_from_tray)
-                    return True, 0
-        except Exception as ex:
-            APP_LOG.warn(f"nativeEvent parse warning: {ex}")
-        return super().nativeEvent(eventType, message)
-
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "toast") and self.toast.isVisible():
@@ -7122,6 +7836,12 @@ class GM80PlusGlassWindow(QMainWindow):
         self.settings["wallpaper_shuffle"] = self.wp_config["shuffle"]
         self.settings["wallpaper_animation"] = self.wp_config["animation"]
         self.settings["run_in_background"] = self.run_in_background
+        self.settings["start_with_windows"] = self.start_with_windows
+        self.settings["start_minimized_in_tray"] = self.start_minimized_in_tray
+        self.settings["motion_sync"] = bool(self.driver.motion_sync)
+        self.settings["angle_snap"] = bool(self.driver.angle_snap)
+        self.settings["ripple_control"] = bool(self.driver.ripple_control)
+        self.settings["scroll_direction"] = 1 if self.driver.scroll_direction else 0
         self.settings["battery_poll_seconds"] = self.bat_poll_seconds
         self.settings["battery_style"] = self.battery_style
         self.settings["battery_tray_style"] = self.battery_tray_style
@@ -7129,6 +7849,8 @@ class GM80PlusGlassWindow(QMainWindow):
         self.settings["default_profile"] = dict(self.default_profile)
         self.settings["game_profiles"] = list(self.game_profiles)
         save_settings(self.settings)
+        if self.host is not None:
+            self.host.sync_from_window(self)
 
     def set_battery_style(self, style_name: str):
         if style_name not in BATTERY_STYLES:
@@ -7205,6 +7927,10 @@ class GM80PlusGlassWindow(QMainWindow):
             self.spn_exit_delay.set_theme(t)
         if hasattr(self, "chk_lock_left"):
             self.chk_lock_left.set_theme(t)
+        if hasattr(self, "chk_motion_sync"):
+            self.chk_motion_sync.set_theme(t)
+            self.chk_angle_snap.set_theme(t)
+            self.chk_ripple_control.set_theme(t)
         if hasattr(self, "mouse_viz"):
             self.mouse_viz.set_theme(t)
             self._update_mouse_viz_dpi_led()
@@ -7255,6 +7981,38 @@ class GM80PlusGlassWindow(QMainWindow):
         self._save_current_settings()
         self._set_status(tr("status_bg_on" if self.run_in_background else "status_bg_off", self.lang), "accent")
 
+    def sync_start_with_windows_from_registry(self) -> bool:
+        """Read real HKCU Run registry state and synchronize it with settings.json."""
+        actual = get_windows_autostart_enabled()
+        if self.start_with_windows != actual or self.settings.get("start_with_windows") != actual:
+            self.start_with_windows = actual
+            self._save_current_settings()
+        return actual
+
+    def set_start_with_windows(self, enabled: bool) -> bool:
+        target = bool(enabled)
+        ok = set_windows_autostart_enabled(target)
+        if ok:
+            self.start_with_windows = get_windows_autostart_enabled()
+            self._save_current_settings()
+            self._set_status(
+                tr("status_autostart_on" if self.start_with_windows else "status_autostart_off", self.lang),
+                "accent",
+            )
+            return True
+        self.start_with_windows = get_windows_autostart_enabled()
+        self._save_current_settings()
+        self._set_status(tr("status_autostart_err", self.lang), "danger")
+        return False
+
+    def set_start_minimized_in_tray(self, enabled: bool):
+        self.start_minimized_in_tray = bool(enabled)
+        self._save_current_settings()
+        self._set_status(
+            tr("status_start_min_on" if self.start_minimized_in_tray else "status_start_min_off", self.lang),
+            "accent",
+        )
+
     def apply_custom_icon(self, custom_icon_name: str):
         self.settings["custom_icon"] = custom_icon_name
         self._save_current_settings()
@@ -7262,74 +8020,11 @@ class GM80PlusGlassWindow(QMainWindow):
         self._refresh_tray()
         ico_p = get_active_icon_path(custom_icon_name)
         is_custom = bool(custom_icon_name)
-        threading.Thread(
-            target=self._shortcut_icon_worker,
-            args=(ico_p, is_custom),
-            daemon=True,
-        ).start()
+        if self.host is not None:
+            self.host.update_shortcut_icon_async(ico_p, is_custom)
         msg = tr("status_icon_ok" if is_custom else "status_icon_reset", self.lang)
         self._set_status(msg, "success")
         self.toast.show_toast(msg, "success", self.theme)
-
-    def _shortcut_icon_worker(self, ico_p: str, is_custom: bool):
-        ok = update_desktop_shortcut_icon(ico_p)
-        self.signals.shortcut_icon_done.emit(is_custom, ok)
-
-    def _on_shortcut_icon_done(self, is_custom: bool, ok: bool):
-        APP_LOG.info(f"Desktop shortcut icon updated={ok} (custom={is_custom})")
-
-    # ---------------- Off-UI-Thread Hot-Plug Monitor ----------------
-
-    def _check_hotplug_transition(self):
-        """Schedule USB HID hot-plug check off the UI thread (single-flight guarded)."""
-        if self._hotplug_busy:
-            return
-        self._hotplug_busy = True
-        threading.Thread(target=self._hotplug_worker, daemon=True).start()
-
-    def _hotplug_worker(self):
-        try:
-            has_wired = False
-            has_wireless = False
-            for d in hid.enumerate():
-                vid = d.get("vendor_id", 0)
-                pid = d.get("product_id", 0)
-                if pid in VALID_PIDS and d.get("usage_page") == VENDOR_USAGE_PAGE and d.get("usage") == VENDOR_USAGE:
-                    if vid == VID_WIRED:
-                        has_wired = True
-                    elif vid == VID_WIRELESS:
-                        has_wireless = True
-            sig = (has_wired, has_wireless)
-            if self._last_device_signature is None:
-                self._last_device_signature = sig
-                return
-            if sig != self._last_device_signature:
-                prev_wired, _ = self._last_device_signature
-                self._last_device_signature = sig
-                with self.driver.lock:
-                    self.driver.enumerate_devices()
-                self.signals.hotplug_changed.emit(prev_wired, has_wired, has_wireless)
-        except Exception as ex:
-            APP_LOG.warn(f"Hot-plug check error: {ex}")
-        finally:
-            self._hotplug_busy = False
-
-    def _on_hotplug_changed(self, prev_wired: bool, has_wired: bool, has_wireless: bool):
-        self._update_battery_header()
-        self._refresh_tray()
-        if prev_wired and not has_wired and has_wireless:
-            self._set_status(tr("status_hotplug_24g", self.lang), "accent")
-            APP_LOG.info("Hot-plug: USB cable unplugged -> switched to 2.4G Dongle")
-            QTimer.singleShot(600, self.trigger_battery_poll)
-            QTimer.singleShot(900, self._trigger_initial_hw_read)
-        elif not prev_wired and has_wired:
-            self._set_status(tr("status_hotplug_usb", self.lang), "success")
-            APP_LOG.info("Hot-plug: USB cable connected -> switched to USB Wired")
-            QTimer.singleShot(600, self._trigger_initial_hw_read)
-            QTimer.singleShot(900, self.trigger_battery_poll)
-        elif has_wired or has_wireless:
-            QTimer.singleShot(500, self._trigger_initial_hw_read)
-            QTimer.singleShot(800, self.trigger_battery_poll)
 
     # ---------------- UI Construction (Clean 8px Grid, Solid Theme, SVG Icons) ----------------
 
@@ -7561,17 +8256,25 @@ class GM80PlusGlassWindow(QMainWindow):
         return page
 
     def _create_perf_page(self) -> QWidget:
+        outer = QWidget()
+        outer_lay = QVBoxLayout(outer)
+        outer_lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(SP["lg"])
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(SP["md"])
 
         # Polling Rate Card
         rate_card = QFrame()
         rate_card.setObjectName("SubCard")
         r_lay = QVBoxLayout(rate_card)
-        r_lay.setContentsMargins(SP["lg"], SP["lg"], SP["lg"], SP["lg"])
-        r_lay.setSpacing(SP["md"])
+        r_lay.setContentsMargins(SP["lg"], SP["md"], SP["lg"], SP["md"])
+        r_lay.setSpacing(SP["sm"])
 
         t1_row = QHBoxLayout()
         self.lbl_rate_title = QLabel()
@@ -7608,8 +8311,8 @@ class GM80PlusGlassWindow(QMainWindow):
         deb_card = QFrame()
         deb_card.setObjectName("SubCard")
         d_lay = QVBoxLayout(deb_card)
-        d_lay.setContentsMargins(SP["lg"], SP["lg"], SP["lg"], SP["lg"])
-        d_lay.setSpacing(SP["md"])
+        d_lay.setContentsMargins(SP["lg"], SP["md"], SP["lg"], SP["md"])
+        d_lay.setSpacing(SP["sm"])
 
         self.lbl_deb_title = QLabel()
         self.lbl_deb_title.setObjectName("SectionTitle")
@@ -7635,6 +8338,69 @@ class GM80PlusGlassWindow(QMainWindow):
         d_lay.addLayout(sl_row)
         lay.addWidget(deb_card)
 
+        # Advanced Sensor Settings Card (Motion Sync, Angle Snap, Ripple Control, Scroll Direction)
+        sensor_card = QFrame()
+        sensor_card.setObjectName("SubCard")
+        s_lay = QVBoxLayout(sensor_card)
+        s_lay.setContentsMargins(SP["lg"], SP["md"], SP["lg"], SP["md"])
+        s_lay.setSpacing(SP["sm"])
+
+        self.lbl_sensor_title = QLabel()
+        self.lbl_sensor_title.setObjectName("SectionTitle")
+        self.lbl_sensor_desc = QLabel()
+        self.lbl_sensor_desc.setObjectName("SubtitleLabel")
+        self.lbl_sensor_desc.setWordWrap(True)
+        s_lay.addWidget(self.lbl_sensor_title)
+        s_lay.addWidget(self.lbl_sensor_desc)
+
+        def _make_sensor_row(ctrl: QWidget) -> tuple[QLabel, QLabel, QHBoxLayout]:
+            r = QHBoxLayout()
+            r.setSpacing(SP["md"])
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            lt = QLabel()
+            lt.setObjectName("SectionTitle")
+            ld = QLabel()
+            ld.setObjectName("SubtitleLabel")
+            ld.setWordWrap(True)
+            col.addWidget(lt)
+            col.addWidget(ld)
+            r.addLayout(col, 1)
+            r.addWidget(ctrl, 0, Qt.AlignVCenter)
+            return lt, ld, r
+
+        self.chk_motion_sync = ToggleSwitch(self, self.theme)
+        self.chk_motion_sync.toggled.connect(self._on_motion_sync_toggled)
+        self.lbl_ms_hdr, self.lbl_ms_desc, r_ms = _make_sensor_row(self.chk_motion_sync)
+        s_lay.addLayout(r_ms)
+
+        self.chk_angle_snap = ToggleSwitch(self, self.theme)
+        self.chk_angle_snap.toggled.connect(self._on_angle_snap_toggled)
+        self.lbl_as_hdr, self.lbl_as_desc, r_as = _make_sensor_row(self.chk_angle_snap)
+        s_lay.addLayout(r_as)
+
+        self.chk_ripple_control = ToggleSwitch(self, self.theme)
+        self.chk_ripple_control.toggled.connect(self._on_ripple_toggled)
+        self.lbl_rc_hdr, self.lbl_rc_desc, r_rc = _make_sensor_row(self.chk_ripple_control)
+        s_lay.addLayout(r_rc)
+
+        scr_wrap = QWidget()
+        scr_btn_row = QHBoxLayout(scr_wrap)
+        scr_btn_row.setContentsMargins(0, 0, 0, 0)
+        scr_btn_row.setSpacing(6)
+        self.scroll_dir_btns: dict[int, QPushButton] = {}
+        for dval in (0, 1):
+            sb = QPushButton()
+            sb.setObjectName("SegmentBtn")
+            sb.setProperty("active", "false")
+            sb.setCursor(Qt.PointingHandCursor)
+            sb.clicked.connect(lambda checked=False, dv=dval: self._on_scroll_dir_selected(dv))
+            scr_btn_row.addWidget(sb)
+            self.scroll_dir_btns[dval] = sb
+        self.lbl_sd_hdr, self.lbl_sd_desc, r_sd = _make_sensor_row(scr_wrap)
+        s_lay.addLayout(r_sd)
+        lay.addWidget(sensor_card)
+
         # Diagnostics / Conflict Cleanup Strip
         diag_card = QFrame()
         diag_card.setObjectName("SubCard")
@@ -7651,7 +8417,9 @@ class GM80PlusGlassWindow(QMainWindow):
         lay.addWidget(diag_card)
 
         lay.addStretch()
-        return page
+        scroll.setWidget(page)
+        outer_lay.addWidget(scroll)
+        return outer
 
     def _create_buttons_page(self) -> QWidget:
         page = QWidget()
@@ -8148,14 +8916,14 @@ class GM80PlusGlassWindow(QMainWindow):
             self._save_current_settings()
             self._rebuild_game_cards()
             self._update_games_live_banner()
-            if self.active_game_profile_id == profile_id:
+            if self.active_game_profile_id == profile_id and self.host is not None:
                 updated = dlg.result_profile
                 if not updated.get("enabled", True):
-                    self._revert_to_default_profile_now()
+                    self.host.revert_to_default_profile_now()
                 else:
-                    self._apply_game_or_default_async(
+                    self.host.apply_game_or_default_async(
                         updated["dpi_stage"], updated["polling_rate"],
-                        profile_name=updated["name"], is_default=False, force=True,
+                        profile_name=updated["name"], is_default=False, force=True, profile_id=profile_id,
                     )
         dlg.deleteLater()
 
@@ -8165,8 +8933,8 @@ class GM80PlusGlassWindow(QMainWindow):
             return
         prof["enabled"] = not bool(prof.get("enabled", True))
         self._save_current_settings()
-        if not prof["enabled"] and self.active_game_profile_id == profile_id:
-            self._revert_to_default_profile_now()
+        if not prof["enabled"] and self.active_game_profile_id == profile_id and self.host is not None:
+            self.host.revert_to_default_profile_now()
         else:
             self._rebuild_game_cards()
             self._update_games_live_banner()
@@ -8195,8 +8963,8 @@ class GM80PlusGlassWindow(QMainWindow):
 
         self.game_profiles = [p for p in self.game_profiles if p["id"] != profile_id]
         self._save_current_settings()
-        if self.active_game_profile_id == profile_id:
-            self._revert_to_default_profile_now()
+        if self.active_game_profile_id == profile_id and self.host is not None:
+            self.host.revert_to_default_profile_now()
         else:
             self._rebuild_game_cards()
             self._update_games_live_banner()
@@ -8210,128 +8978,6 @@ class GM80PlusGlassWindow(QMainWindow):
     def _on_exit_delay_changed(self, val: int):
         self.game_exit_delay_sec = max(0, min(300, int(val)))
         self._save_current_settings()
-
-    def _poll_foreground_game(self):
-        if not self.game_profiles and self.active_game_profile_id is None:
-            return
-        if not any(p.get("enabled", True) for p in self.game_profiles) and self.active_game_profile_id is None:
-            return
-
-        exe_name, _ = get_foreground_exe_info()
-        matched = None
-        if exe_name:
-            for p in self.game_profiles:
-                if p.get("enabled", True) and p.get("exe_name", "").lower() == exe_name:
-                    matched = p
-                    break
-
-        if matched is not None:
-            pid = matched["id"]
-            if self.active_game_profile_id == pid:
-                if self.exit_countdown_sec > 0 or self.game_countdown_timer.isActive():
-                    self.game_countdown_timer.stop()
-                    self.exit_countdown_sec = 0
-                    self._refresh_game_card_statuses()
-                return
-
-            self.game_countdown_timer.stop()
-            self.exit_countdown_sec = 0
-            self.active_game_profile_id = pid
-            self._rebuild_game_cards()
-            self._update_games_live_banner()
-            self._apply_game_or_default_async(
-                matched["dpi_stage"], matched["polling_rate"],
-                profile_name=matched["name"], is_default=False,
-            )
-            return
-
-        if self.active_game_profile_id is not None:
-            active_p = self._get_game_profile_by_id(self.active_game_profile_id)
-            if active_p is None or not active_p.get("enabled", True) or self.game_exit_delay_sec <= 0:
-                self._revert_to_default_profile_now()
-            elif not self.game_countdown_timer.isActive():
-                self.exit_countdown_sec = self.game_exit_delay_sec
-                self.game_countdown_timer.start(1000)
-                self._refresh_game_card_statuses()
-
-    def _tick_game_exit_countdown(self):
-        if self.active_game_profile_id is None:
-            self.game_countdown_timer.stop()
-            self.exit_countdown_sec = 0
-            return
-        self.exit_countdown_sec -= 1
-        if self.exit_countdown_sec <= 0:
-            self._revert_to_default_profile_now()
-        else:
-            self._refresh_game_card_statuses()
-
-    def _revert_to_default_profile_now(self):
-        self.game_countdown_timer.stop()
-        self.exit_countdown_sec = 0
-        self.active_game_profile_id = None
-        self._rebuild_game_cards()
-        self._update_games_live_banner()
-        self._apply_game_or_default_async(
-            self.default_profile["dpi_stage"],
-            self.default_profile["polling_rate"],
-            profile_name="",
-            is_default=True,
-        )
-
-    def _apply_game_or_default_async(
-        self,
-        dpi_stage: int,
-        polling_rate: str,
-        profile_name: str = "",
-        is_default: bool = False,
-        force: bool = False,
-    ):
-        target_tuple = (int(dpi_stage), str(polling_rate))
-        if not force and self._last_applied_hw_tuple == target_tuple:
-            return
-        if self._game_hw_busy:
-            return
-        self._game_hw_busy = True
-        lang_snap = self.lang
-        threading.Thread(
-            target=self._game_profile_hw_worker,
-            args=(int(dpi_stage), str(polling_rate), profile_name, is_default, lang_snap),
-            daemon=True,
-        ).start()
-
-    def _game_profile_hw_worker(self, dpi_stage: int, polling_rate: str, profile_name: str, is_default: bool, lang_snap: str):
-        ok, msg = self.driver.apply_profile_to_hardware(dpi_stage, polling_rate, profile_name=profile_name)
-        dpi_txt = ltr(f"{DEFAULT_DPI_VALUES[max(0, min(5, dpi_stage))]} DPI")
-        if ok:
-            if is_default:
-                t_title = tr("gp_default_title", lang_snap)
-                t_body = tr("gp_default_body", lang_snap, dpi=dpi_txt, rate=ltr(polling_rate))
-            else:
-                t_title = tr("gp_toast_title", lang_snap, name=profile_name)
-                t_body = tr("gp_toast_body", lang_snap, name=profile_name, dpi=dpi_txt, rate=ltr(polling_rate))
-            self.signals.game_profile_done.emit(True, msg, t_title, t_body, True)
-        else:
-            self.signals.game_profile_done.emit(False, msg, "", "", False)
-
-    def _on_game_profile_done(self, ok: bool, msg: str, toast_title: str, toast_body: str, show_toast: bool):
-        self._game_hw_busy = False
-        APP_LOG.hid(msg)
-        if ok:
-            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
-        self._sync_ui_from_driver()
-        self._refresh_tray()
-        self._refresh_game_card_statuses()
-
-        short_msg = toast_body if (ok and toast_body) else tr("toast_hw_err", self.lang)
-        tone = "success" if ok else "warning"
-        self._set_status(short_msg, tone)
-        if ok and toast_body:
-            self.toast.show_toast(toast_body, "success", self.theme)
-        if show_toast and toast_title:
-            try:
-                self.tray.showMessage(toast_title, toast_body, QSystemTrayIcon.Information, 3500)
-            except Exception as ex:
-                APP_LOG.warn(f"Tray toast warning: {ex}")
 
     # ---------------- Language Switch (AR RTL / EN LTR) & Battery Interval ----------------
 
@@ -8350,10 +8996,6 @@ class GM80PlusGlassWindow(QMainWindow):
         secs = BAT_POLL_OPTIONS[idx][0]
         self.bat_poll_seconds = secs
         self._save_current_settings()
-        if secs == 0:
-            self.battery_timer.stop()
-        else:
-            self.battery_timer.start(secs * 1000)
         self._update_battery_header()
         lbl = self._current_interval_label()
         msg = tr("status_bat_manual", self.lang) if secs == 0 else tr("status_bat_interval", self.lang, label=lbl)
@@ -8389,6 +9031,18 @@ class GM80PlusGlassWindow(QMainWindow):
         self.btn_reset_perf.setText(tr("perf_restore_btn", lg))
         self.lbl_deb_title.setText(tr("deb_title", lg))
         self.lbl_deb_desc.setText(tr("deb_desc", lg))
+        self.lbl_sensor_title.setText(tr("sensor_title", lg))
+        self.lbl_sensor_desc.setText(tr("sensor_desc", lg))
+        self.lbl_ms_hdr.setText(tr("motion_sync_hdr", lg))
+        self.lbl_ms_desc.setText(tr("motion_sync_desc", lg))
+        self.lbl_as_hdr.setText(tr("angle_snap_hdr", lg))
+        self.lbl_as_desc.setText(tr("angle_snap_desc", lg))
+        self.lbl_rc_hdr.setText(tr("ripple_hdr", lg))
+        self.lbl_rc_desc.setText(tr("ripple_desc", lg))
+        self.lbl_sd_hdr.setText(tr("scroll_dir_hdr", lg))
+        self.lbl_sd_desc.setText(tr("scroll_dir_desc", lg))
+        self.scroll_dir_btns[0].setText(tr("scroll_dir_fwd", lg))
+        self.scroll_dir_btns[1].setText(tr("scroll_dir_rev", lg))
         self.btn_kill_orig.setText(tr("btn_kill_orig", lg))
 
         # Buttons Tab (7 official remappable inputs + interactive GM80 Plus preview)
@@ -8432,11 +9086,6 @@ class GM80PlusGlassWindow(QMainWindow):
         self._rebuild_game_cards()
         self._update_games_live_banner()
         self.dev_log.refresh_theme_and_lang(self.theme, lg)
-
-        # Tray & Firmware
-        self.act_open.setText(tr("tray_open", lg))
-        self.act_poll.setText(tr("tray_poll", lg))
-        self.act_quit.setText(tr("tray_quit", lg))
 
         fw_txt = ltr(self.driver.firmware_info) if self.driver.firmware_info else tr("fw_unread", lg)
         sn_txt = ltr(self.driver.serial_number or "N/A")
@@ -8486,6 +9135,20 @@ class GM80PlusGlassWindow(QMainWindow):
         self.deb_slider.setValue(self.driver.debounce_ms)
         self.deb_slider.blockSignals(False)
         self.lbl_deb_val.setText(ltr(f"{self.driver.debounce_ms} ms"))
+
+        self.chk_motion_sync.blockSignals(True)
+        self.chk_motion_sync.setChecked(bool(self.driver.motion_sync))
+        self.chk_motion_sync.blockSignals(False)
+        self.chk_angle_snap.blockSignals(True)
+        self.chk_angle_snap.setChecked(bool(self.driver.angle_snap))
+        self.chk_angle_snap.blockSignals(False)
+        self.chk_ripple_control.blockSignals(True)
+        self.chk_ripple_control.setChecked(bool(self.driver.ripple_control))
+        self.chk_ripple_control.blockSignals(False)
+        for dv, sb in self.scroll_dir_btns.items():
+            sb.setProperty("active", "true" if dv == (1 if self.driver.scroll_direction else 0) else "false")
+            sb.style().unpolish(sb)
+            sb.style().polish(sb)
 
         for i, hw_slot in enumerate(UI_BUTTON_HW_SLOTS):
             code = self.driver.button_codes[hw_slot] if hw_slot < len(self.driver.button_codes) else DEFAULT_BUTTON_CODES[hw_slot]
@@ -8538,8 +9201,59 @@ class GM80PlusGlassWindow(QMainWindow):
         with self.driver.lock:
             self.driver.polling_rate = "500 Hz"
             self.driver.debounce_ms = 8
+            self.driver.motion_sync = True
+            self.driver.angle_snap = False
+            self.driver.ripple_control = False
+            self.driver.scroll_direction = 0
+        self._save_current_settings()
         self._sync_ui_from_driver()
         self.trigger_apply_to_hardware()
+
+    def _on_motion_sync_toggled(self, checked: bool):
+        with self.driver.lock:
+            self.driver.motion_sync = bool(checked)
+        self._save_current_settings()
+
+    def _on_angle_snap_toggled(self, checked: bool):
+        with self.driver.lock:
+            self.driver.angle_snap = bool(checked)
+        self._save_current_settings()
+
+    def _on_ripple_toggled(self, checked: bool):
+        with self.driver.lock:
+            self.driver.ripple_control = bool(checked)
+        self._save_current_settings()
+
+    def _on_scroll_dir_selected(self, dir_val: int):
+        dv = 1 if dir_val else 0
+        with self.driver.lock:
+            self.driver.scroll_direction = dv
+        for k, sb in self.scroll_dir_btns.items():
+            sb.setProperty("active", "true" if k == dv else "false")
+            sb.style().unpolish(sb)
+            sb.style().polish(sb)
+        self._save_current_settings()
+
+    def _refresh_tray(self):
+        if self.host is not None:
+            self.host.refresh_tray()
+
+    def on_host_hw_dpi_changed(self, idx: int, msg: str):
+        if self._closing or not (0 <= idx < 6):
+            return
+        self._sync_ui_from_driver()
+        self._set_status(msg, "accent")
+
+    def trigger_factory_reset(self):
+        if self.driver.is_bluetooth and not self.driver.wired_path and not self.driver.wireless_path:
+            msg = tr("toast_bt_readonly", self.lang)
+            self._set_status(msg, "warning")
+            self.toast.show_toast(msg, "warning", self.theme)
+            return
+        if self.host is not None and not self.host.trigger_factory_reset():
+            return
+        self.btn_save_hw.setEnabled(False)
+        self._set_status(tr("status_factory_running", self.lang), "accent")
 
     def _on_rate_selected(self, rate_name: str):
         with self.driver.lock:
@@ -8555,15 +9269,8 @@ class GM80PlusGlassWindow(QMainWindow):
             self.toast.show_toast(msg, "warning", self.theme)
             return
 
-        if self._hw_apply_busy:
-            return
-        self._hw_apply_busy = True
-        self._set_status(tr("status_applying_rate", self.lang, rate=ltr(rate_name)), "accent")
-        threading.Thread(target=self._apply_rate_worker, daemon=True).start()
-
-    def _apply_rate_worker(self):
-        ok, msg = self.driver.apply_polling_rate_to_hardware()
-        self.signals.apply_done.emit(ok, msg)
+        if self.host is not None and self.host.trigger_apply_rate():
+            self._set_status(tr("status_applying_rate", self.lang, rate=ltr(rate_name)), "accent")
 
     def _on_debounce_changed(self, val: int):
         with self.driver.lock:
@@ -8600,110 +9307,69 @@ class GM80PlusGlassWindow(QMainWindow):
             self._show_mouse_viz_feedback(idx)
 
     def restore_default_buttons(self):
-        if self._hw_apply_busy:
+        if self.host is None or self.host._hw_apply_busy:
             return
-        self._hw_apply_busy = True
         with self.driver.lock:
             self.driver.button_codes = list(DEFAULT_BUTTON_CODES)
         self._sync_ui_from_driver()
-        self.btn_save_hw.setEnabled(False)
-        self.btn_save_hw.setText(tr("btn_restoring_btns", self.lang))
-        threading.Thread(target=self._reset_buttons_worker, daemon=True).start()
+        if self.host.trigger_reset_buttons():
+            self.btn_save_hw.setEnabled(False)
+            self.btn_save_hw.setText(tr("btn_restoring_btns", self.lang))
 
-    def _reset_buttons_worker(self):
-        ok, msg = self.driver.reset_factory_buttons_on_hardware()
-        self.signals.apply_done.emit(ok, msg)
+    # ---------------- Host Signal Forwarding & UI Helpers ----------------
 
-    # ---------------- Hardware & Process Async Operations (Single-Flight Guarded) ----------------
-
-    def _check_driver_conflict(self):
-        if self._conflict_busy:
+    def on_host_conflict_found(self, procs: list):
+        if self._closing:
             return
-        self._conflict_busy = True
-        threading.Thread(target=self._conflict_scan_worker, daemon=True).start()
-
-    def _conflict_scan_worker(self):
-        try:
-            procs = detect_conflicting_processes()
-            if procs:
-                self.signals.conflict_found.emit(procs)
-        finally:
-            self._conflict_busy = False
-
-    def _on_conflict_found(self, procs: list):
         ans = QMessageBox.question(
             self,
             tr("conflict_title", self.lang),
             tr("conflict_body", self.lang, procs=ltr(", ".join(procs))),
             QMessageBox.Yes | QMessageBox.No,
         )
-        if ans == QMessageBox.Yes:
-            threading.Thread(target=self._conflict_close_worker, daemon=True).start()
+        if ans == QMessageBox.Yes and self.host is not None:
+            self.host.close_conflicts_async()
 
     def _kill_orig_manual(self):
-        threading.Thread(target=self._conflict_close_worker, daemon=True).start()
+        if self.host is not None:
+            self.host.close_conflicts_async()
 
-    def _conflict_close_worker(self):
-        close_conflicting_processes()
-        self.signals.conflict_closed.emit()
-
-    def _on_conflict_closed(self):
+    def on_host_conflict_closed(self):
+        if self._closing:
+            return
         msg = tr("status_orig_closed", self.lang)
         self._set_status(msg, "accent")
         self.toast.show_toast(msg, "accent", self.theme)
 
     def _trigger_initial_hw_read(self):
-        if self._hw_read_busy:
-            return
-        self._hw_read_busy = True
-        self._set_status(tr("status_reading", self.lang), "accent")
-        threading.Thread(target=self._init_read_worker, daemon=True).start()
+        if self.host is not None and self.host.trigger_initial_hw_read():
+            self._set_status(tr("status_reading", self.lang), "accent")
 
-    def _init_read_worker(self):
-        ok, msg = self.driver.read_hardware_state()
-        self.signals.init_read_done.emit(ok, msg)
-
-    def _on_init_read_done(self, ok: bool, msg: str):
-        self._hw_read_busy = False
+    def on_host_init_read_done(self, ok: bool):
         if self._closing:
             return
-        APP_LOG.hid(msg)
         self._sync_ui_from_driver()
         if ok:
-            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
+            self._save_current_settings()
             short = tr("toast_read_ok", self.lang)
             self._set_status(short, "success")
             self.toast.show_toast(short, "success", self.theme)
         else:
             short = tr("toast_hw_err", self.lang)
             self._set_status(short, "warning")
-        self._refresh_tray()
 
     def trigger_battery_poll(self, manual: bool = False):
-        if self._poll_busy:
-            return
-        self._poll_busy = True
-        if manual:
-            self._manual_poll_pending = True
-            self.btn_refresh_bat.setEnabled(False)
-            self._set_status(tr("status_polling_bat", self.lang), "accent")
-        threading.Thread(target=self._poll_worker, daemon=True).start()
+        if self.host is not None and self.host.trigger_battery_poll(manual=manual):
+            if manual:
+                self.btn_refresh_bat.setEnabled(False)
+                self._set_status(tr("status_polling_bat", self.lang), "accent")
 
-    def _poll_worker(self):
-        ok, msg = self.driver.poll_battery_status()
-        self.signals.poll_done.emit(ok, msg)
-
-    def _on_poll_done(self, ok: bool, msg: str):
-        self._poll_busy = False
+    def on_host_poll_done(self, manual_pending: bool):
         if self._closing:
             return
-        APP_LOG.hid(msg)
         self.btn_refresh_bat.setEnabled(True)
         self._update_battery_header()
-        self._refresh_tray()
-
-        if self._manual_poll_pending:
-            self._manual_poll_pending = False
+        if manual_pending:
             if self.driver.battery_percent is not None:
                 short = tr("toast_bat_ok", self.lang, pct=self.driver.battery_percent)
                 self._set_status(short, "success")
@@ -8719,19 +9385,32 @@ class GM80PlusGlassWindow(QMainWindow):
             else:
                 self._set_status(tr("toast_hw_err", self.lang), "warning")
 
-        if (
-            self.driver.battery_percent is not None
-            and self.driver.battery_percent < 20
-            and not self.driver.is_wired
-            and not self.driver.low_battery_warned
-        ):
-            self.driver.low_battery_warned = True
-            self.tray.showMessage(
-                tr("low_bat_title", self.lang),
-                tr("low_bat_body", self.lang, pct=self.driver.battery_percent),
-                QSystemTrayIcon.Warning,
-                5000,
-            )
+    def on_host_hotplug_changed(self, prev_wired: bool, has_wired: bool, has_wireless: bool):
+        if self._closing:
+            return
+        self._update_battery_header()
+        if prev_wired and not has_wired and has_wireless:
+            self._set_status(tr("status_hotplug_24g", self.lang), "accent")
+        elif not prev_wired and has_wired:
+            self._set_status(tr("status_hotplug_usb", self.lang), "success")
+
+    def on_host_game_state_changed(self, rebuild: bool):
+        if self._closing:
+            return
+        if rebuild:
+            self._rebuild_game_cards()
+        self._refresh_game_card_statuses()
+
+    def on_host_game_profile_done(self, ok: bool, toast_body: str):
+        if self._closing:
+            return
+        self._sync_ui_from_driver()
+        self._refresh_game_card_statuses()
+        if ok and toast_body:
+            self._set_status(toast_body, "success")
+            self.toast.show_toast(toast_body, "success", self.theme)
+        elif not ok:
+            self._set_status(tr("toast_hw_err", self.lang), "warning")
 
     def _set_prop(self, widget: QWidget, name: str, val: str):
         widget.setProperty(name, val)
@@ -8792,31 +9471,23 @@ class GM80PlusGlassWindow(QMainWindow):
         self.btn_refresh_bat.setToolTip(f"{tr('btn_refresh', lg)} — {updated_tip}")
 
     def trigger_apply_to_hardware(self):
-        if self._hw_apply_busy:
-            return
         if self.driver.is_bluetooth and not self.driver.wired_path and not self.driver.wireless_path:
             msg = tr("toast_bt_readonly", self.lang)
             self._set_status(msg, "warning")
             self.toast.show_toast(msg, "warning", self.theme)
             return
-        self._hw_apply_busy = True
-        self.btn_save_hw.setEnabled(False)
-        self.btn_save_hw.setText(tr("btn_saving_hw", self.lang))
-        threading.Thread(target=self._apply_worker, daemon=True).start()
+        if self.host is not None and self.host.trigger_apply_to_hardware():
+            self.btn_save_hw.setEnabled(False)
+            self.btn_save_hw.setText(tr("btn_saving_hw", self.lang))
 
-    def _apply_worker(self):
-        ok, msg = self.driver.apply_to_hardware(apply_buttons=True)
-        self.signals.apply_done.emit(ok, msg)
-
-    def _on_apply_done(self, ok: bool, msg: str):
-        self._hw_apply_busy = False
+    def on_host_apply_done(self, ok: bool):
         if self._closing:
             return
-        APP_LOG.hid(msg)
         self.btn_save_hw.setEnabled(True)
         self.btn_save_hw.setText(tr("btn_save_hw", self.lang))
         if ok:
-            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
+            self._sync_ui_from_driver()
+            self._save_current_settings()
             short = tr("toast_saved", self.lang)
             self._set_status(short, "success")
             self.toast.show_toast(short, "success", self.theme)
@@ -8825,56 +9496,6 @@ class GM80PlusGlassWindow(QMainWindow):
             self._set_status(short, "danger")
             self.toast.show_toast(short, "danger", self.theme)
         self._update_battery_header()
-        self._refresh_tray()
-
-    # ---------------- System Tray Integration ----------------
-
-    def _setup_tray(self):
-        ico_p = get_active_icon_path(self.settings.get("custom_icon", ""))
-        self.tray = QSystemTrayIcon(
-            build_tray_qicon(self.driver, ico_p, self.theme, self.battery_style, self.battery_tray_style),
-            self,
-        )
-        menu = QMenu(self)
-        self.act_open = QAction(tr("tray_open", self.lang), self)
-        self.act_open.triggered.connect(self.restore_from_tray)
-        self.act_poll = QAction(tr("tray_poll", self.lang), self)
-        self.act_poll.triggered.connect(lambda: self.trigger_battery_poll(manual=True))
-        self.act_quit = QAction(tr("tray_quit", self.lang), self)
-        self.act_quit.triggered.connect(self.quit_app)
-
-        menu.addAction(self.act_open)
-        menu.addAction(self.act_poll)
-        menu.addSeparator()
-        menu.addAction(self.act_quit)
-
-        self.tray.setContextMenu(menu)
-        self.tray.activated.connect(self._on_tray_activated)
-        self.tray.show()
-        self._refresh_tray()
-
-    def _refresh_tray(self):
-        if self._closing or not hasattr(self, "tray"):
-            return
-        en = (self.lang == "en")
-        ico_p = get_active_icon_path(self.settings.get("custom_icon", ""))
-        self.tray.setIcon(
-            build_tray_qicon(self.driver, ico_p, self.theme, self.battery_style, self.battery_tray_style)
-        )
-        if not self.driver.connected:
-            tip = "Aigo GM80 Plus — Disconnected" if en else "Aigo GM80 Plus — غير متصل"
-        elif self.driver.battery_percent is not None:
-            volt = f" ({self.driver.battery_voltage:.2f}V)" if self.driver.battery_voltage is not None else ""
-            bat_lbl = "Battery" if en else "الشحن"
-            tip = f"Aigo GM80 Plus — {bat_lbl}: {self.driver.battery_percent}%{volt} | {self.driver.dpi_values[self.driver.active_dpi_stage]} DPI @ {self.driver.polling_rate}"
-        else:
-            mode = "USB Wired" if self.driver.is_wired else ("Bluetooth" if self.driver.is_bluetooth else "2.4G Wireless")
-            tip = f"Aigo GM80 Plus ({mode}) | {self.driver.dpi_values[self.driver.active_dpi_stage]} DPI @ {self.driver.polling_rate}"
-        self.tray.setToolTip(tip)
-
-    def _on_tray_activated(self, reason):
-        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self.restore_from_tray()
 
     def _set_visual_animations_paused(self, paused: bool):
         if hasattr(self, "wp_background"):
@@ -8893,42 +9514,13 @@ class GM80PlusGlassWindow(QMainWindow):
     def hideEvent(self, event):
         super().hideEvent(event)
         self._set_visual_animations_paused(True)
+        QTimer.singleShot(500, trim_process_working_set)
 
     def showEvent(self, event):
         super().showEvent(event)
         self._set_visual_animations_paused(bool(self.windowState() & Qt.WindowMinimized))
 
-    def hide_to_tray(self):
-        self.hide()
-        self._set_visual_animations_paused(True)
-        self.tray.showMessage(
-            "Aigo GM80 Plus Control",
-            tr("tray_hidden_body", self.lang, interval=self._current_interval_label()),
-            QSystemTrayIcon.Information,
-            2500,
-        )
-
-    def restore_from_tray(self):
-        self.show()
-        self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
-        self._set_visual_animations_paused(False)
-        try:
-            ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
-        except Exception as ex:
-            APP_LOG.warn(f"SetForegroundWindow skipped: {ex}")
-
-    def closeEvent(self, event):
-        if self.run_in_background:
-            event.ignore()
-            self.hide_to_tray()
-        else:
-            event.accept()
-            self.quit_app()
-
-    def quit_app(self):
+    def detach_for_destroy(self):
         self._closing = True
         self._set_visual_animations_paused(True)
         if getattr(self, "_app_filter_installed", False):
@@ -8936,21 +9528,727 @@ class GM80PlusGlassWindow(QMainWindow):
             if app_inst is not None:
                 app_inst.removeEventFilter(self)
             self._app_filter_installed = False
-        for t in (self.battery_timer, self.hotplug_timer, self.game_monitor_timer, self.game_countdown_timer):
-            try:
-                t.stop()
-            except Exception as ex:
-                APP_LOG.warn(f"Timer stop warning: {ex}")
         if hasattr(self, "wp_background"):
             try:
                 self.wp_background.cleanup()
             except Exception as ex:
                 APP_LOG.warn(f"Wallpaper cleanup warning: {ex}")
+
+    def closeEvent(self, event):
+        event.accept()
+        if self.run_in_background:
+            if self.host is not None:
+                self.host.destroy_main_window(show_tray_notice=True)
+        else:
+            if self.host is not None:
+                self.host.quit_app()
+            else:
+                self.detach_for_destroy()
+                QApplication.instance().quit()
+
+
+class _SingleInstanceWindow(QWidget):
+    """Hidden zero-overhead HWND receiver for Single-Instance ShowWindow broadcasts."""
+
+    def __init__(self, on_activate):
+        super().__init__()
+        self._on_activate = on_activate
+        self.setWindowTitle("Aigo GM80 Plus Control")
+        try:
+            self._show_msg_id = ctypes.windll.user32.RegisterWindowMessageW(SHOW_WINDOW_MSG_NAME)
+        except Exception as ex:
+            _log_warn(f"RegisterWindowMessageW failed: {ex}")
+            self._show_msg_id = 0
+        self.winId()
+
+    def nativeEvent(self, eventType, message):
+        try:
+            if self._show_msg_id:
+                msg = wintypes.MSG.from_address(int(message))
+                if msg.message == self._show_msg_id:
+                    QTimer.singleShot(0, self._on_activate)
+                    return True, 0
+        except Exception as ex:
+            APP_LOG.warn(f"nativeEvent parse warning: {ex}")
+        return super().nativeEvent(eventType, message)
+
+
+class AppTrayHost(QObject):
+    """
+    Lightweight persistent host owning QSystemTrayIcon, background HID/Game timers,
+    and lazy creation/destruction of GM80PlusGlassWindow to keep tray RAM minimal.
+    """
+
+    def __init__(self, driver: YJXGM80PlusDriver, ui_font: str = "Segoe UI"):
+        super().__init__()
+        self.driver = driver
+        self.ui_font = ui_font
+        self.settings = load_settings()
+        self.lang = self.settings.get("language", "ar")
+        self.theme_mode = self.settings.get("theme_mode", "dark")
+        self.accent_color = self.settings.get("accent_color", "#3B82F6")
+        self.wp_panel_opacity = int(self.settings.get("wallpaper_panel_opacity", 90))
+        self.battery_style = self.settings.get("battery_style", "classic")
+        self.battery_tray_style = bool(self.settings.get("battery_tray_style", True))
+        self.run_in_background = bool(self.settings.get("run_in_background", False))
+        self.start_with_windows = get_windows_autostart_enabled()
+        self.start_minimized_in_tray = bool(self.settings.get("start_minimized_in_tray", True))
+        self.bat_poll_seconds = int(self.settings.get("battery_poll_seconds", 180))
+
+        self.driver.lang = self.lang
+        self.driver.motion_sync = bool(self.settings.get("motion_sync", True))
+        self.driver.angle_snap = bool(self.settings.get("angle_snap", False))
+        self.driver.ripple_control = bool(self.settings.get("ripple_control", False))
+        self.driver.scroll_direction = 1 if self.settings.get("scroll_direction", 0) else 0
+
+        self.game_profiles = [dict(p) for p in self.settings.get("game_profiles", [])]
+        dp_raw = self.settings.get("default_profile", {})
+        self.default_profile = {
+            "dpi_stage": max(0, min(5, int(dp_raw.get("dpi_stage", 2)))),
+            "polling_rate": dp_raw.get("polling_rate", "500 Hz") if dp_raw.get("polling_rate") in POLLING_RATES else "500 Hz",
+        }
+        self.game_exit_delay_sec = max(0, min(300, int(self.settings.get("game_exit_delay_sec", 30))))
+
+        self.active_game_profile_id = None
+        self._active_profile_applied = False
+        self._pending_default_revert = False
+        self.exit_countdown_sec = 0
+        self._last_applied_hw_tuple = None
+        self._game_hw_busy = False
+        self._game_hw_target_pid = None
+        self._poll_busy = False
+        self._hw_read_busy = False
+        self._hw_apply_busy = False
+        self._hotplug_busy = False
+        self._conflict_busy = False
+        self._manual_poll_pending = False
+        self._last_device_signature = None
+        self._closing = False
+        self.window: GM80PlusGlassWindow | None = None
+
+        self.signals = WorkerSignals()
+        self.signals.poll_done.connect(self._on_poll_done)
+        self.signals.apply_done.connect(self._on_apply_done)
+        self.signals.init_read_done.connect(self._on_init_read_done)
+        self.signals.game_profile_done.connect(self._on_game_profile_done)
+        self.signals.hotplug_changed.connect(self._on_hotplug_changed)
+        self.signals.conflict_found.connect(self._on_conflict_found)
+        self.signals.conflict_closed.connect(self._on_conflict_closed)
+        self.signals.shortcut_icon_done.connect(self._on_shortcut_icon_done)
+        self.signals.hw_dpi_changed.connect(self._on_hw_dpi_changed)
+
+        self._msg_window = _SingleInstanceWindow(self.open_main_window)
+        self._setup_tray()
+
+        self.battery_timer = QTimer(self)
+        self.battery_timer.timeout.connect(lambda: self.trigger_battery_poll(manual=False))
+        if self.bat_poll_seconds > 0:
+            self.battery_timer.start(self.bat_poll_seconds * 1000)
+
+        self.hotplug_timer = QTimer(self)
+        self.hotplug_timer.timeout.connect(self._check_hotplug_transition)
+        self.hotplug_timer.start(HOTPLUG_CHECK_INTERVAL_MS)
+
+        self.game_monitor_timer = QTimer(self)
+        self.game_monitor_timer.timeout.connect(self._poll_foreground_game)
+        self.game_monitor_timer.start(GAME_POLL_INTERVAL_MS)
+
+        self.game_countdown_timer = QTimer(self)
+        self.game_countdown_timer.timeout.connect(self._tick_game_exit_countdown)
+
+        self.ram_trim_timer = QTimer(self)
+        self.ram_trim_timer.timeout.connect(self._periodic_ram_trim)
+        self.ram_trim_timer.start(60_000)
+
+        QTimer.singleShot(300, self.check_driver_conflict)
+        QTimer.singleShot(450, self.trigger_initial_hw_read)
+        QTimer.singleShot(850, lambda: self.trigger_battery_poll(manual=False))
+        self.driver.start_hid_listener(lambda stage_idx: self.signals.hw_dpi_changed.emit(stage_idx))
+
+    def _win_alive(self) -> GM80PlusGlassWindow | None:
+        w = self.window
+        if w is not None and _qt_is_valid(w):
+            return w
+        self.window = None
+        return None
+
+    def _current_theme(self) -> dict[str, str]:
+        w = self._win_alive()
+        if w is not None:
+            return w.theme
+        return build_theme(self.theme_mode, self.accent_color, self.ui_font)
+
+    def sync_from_window(self, win: GM80PlusGlassWindow):
+        self.settings = dict(win.settings)
+        self.lang = win.lang
+        self.theme_mode = win.theme_mode
+        self.accent_color = win.accent_color
+        self.wp_panel_opacity = win.wp_panel_opacity
+        self.battery_style = win.battery_style
+        self.battery_tray_style = win.battery_tray_style
+        self.run_in_background = win.run_in_background
+        self.start_with_windows = win.start_with_windows
+        self.start_minimized_in_tray = win.start_minimized_in_tray
+        prev_bat = self.bat_poll_seconds
+        self.bat_poll_seconds = win.bat_poll_seconds
+        if self.bat_poll_seconds != prev_bat:
+            if self.bat_poll_seconds <= 0:
+                self.battery_timer.stop()
+            else:
+                self.battery_timer.start(self.bat_poll_seconds * 1000)
+        self.game_profiles = [dict(p) for p in win.game_profiles]
+        self.default_profile = dict(win.default_profile)
+        self.game_exit_delay_sec = win.game_exit_delay_sec
+        self.refresh_tray()
+
+    def _current_interval_label(self) -> str:
+        idx = next((i for i, opt in enumerate(BAT_POLL_OPTIONS) if opt[0] == self.bat_poll_seconds), 4)
+        if 0 <= idx < len(BAT_POLL_OPTIONS):
+            return BAT_POLL_OPTIONS[idx][2 if self.lang == "en" else 1]
+        return "Every 3 min" if self.lang == "en" else "كل 3 دقائق"
+
+    def _setup_tray(self):
+        ico_p = get_active_icon_path(self.settings.get("custom_icon", ""))
+        self.tray = QSystemTrayIcon(
+            build_tray_qicon(self.driver, ico_p, self._current_theme(), self.battery_style, self.battery_tray_style),
+            self,
+        )
+        menu = QMenu()
+        self._tray_menu = menu
+        self.act_open = QAction(tr("tray_open", self.lang), self)
+        self.act_open.triggered.connect(self.open_main_window)
+        self.act_poll = QAction(tr("tray_poll", self.lang), self)
+        self.act_poll.triggered.connect(lambda: self.trigger_battery_poll(manual=True))
+        self.act_quit = QAction(tr("tray_quit", self.lang), self)
+        self.act_quit.triggered.connect(self.quit_app)
+
+        menu.addAction(self.act_open)
+        menu.addAction(self.act_poll)
+        menu.addSeparator()
+        menu.addAction(self.act_quit)
+
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+        self.refresh_tray()
+
+    def refresh_tray(self):
+        if self._closing or not hasattr(self, "tray"):
+            return
+        en = (self.lang == "en")
+        self.act_open.setText(tr("tray_open", self.lang))
+        self.act_poll.setText(tr("tray_poll", self.lang))
+        self.act_quit.setText(tr("tray_quit", self.lang))
+        ico_p = get_active_icon_path(self.settings.get("custom_icon", ""))
+        self.tray.setIcon(
+            build_tray_qicon(self.driver, ico_p, self._current_theme(), self.battery_style, self.battery_tray_style)
+        )
+        if not self.driver.connected:
+            tip = "Aigo GM80 Plus — Disconnected" if en else "Aigo GM80 Plus — غير متصل"
+        elif self.driver.battery_percent is not None:
+            volt = f" ({self.driver.battery_voltage:.2f}V)" if self.driver.battery_voltage is not None else ""
+            bat_lbl = "Battery" if en else "الشحن"
+            tip = f"Aigo GM80 Plus — {bat_lbl}: {self.driver.battery_percent}%{volt} | {self.driver.dpi_values[self.driver.active_dpi_stage]} DPI @ {self.driver.polling_rate}"
+        else:
+            mode = "USB Wired" if self.driver.is_wired else ("Bluetooth" if self.driver.is_bluetooth else "2.4G Wireless")
+            tip = f"Aigo GM80 Plus ({mode}) | {self.driver.dpi_values[self.driver.active_dpi_stage]} DPI @ {self.driver.polling_rate}"
+        self.tray.setToolTip(tip)
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.open_main_window()
+
+    def open_main_window(self):
+        if self._closing:
+            return
+        w = self._win_alive()
+        if w is None:
+            w = GM80PlusGlassWindow(self.driver, ui_font=self.ui_font, host=self)
+            self.window = w
+        w.show()
+        w.setWindowState((w.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
+        w.showNormal()
+        w.raise_()
+        w.activateWindow()
+        w._set_visual_animations_paused(False)
+        try:
+            ctypes.windll.user32.SetForegroundWindow(int(w.winId()))
+        except Exception as ex:
+            APP_LOG.warn(f"SetForegroundWindow skipped: {ex}")
+
+    def destroy_main_window(self, show_tray_notice: bool = True):
+        w = self._win_alive()
+        self.window = None
+        if w is not None:
+            w.detach_for_destroy()
+            w.hide()
+            w.deleteLater()
+        if show_tray_notice and not self._closing:
+            self.tray.showMessage(
+                "Aigo GM80 Plus Control",
+                tr("tray_hidden_body", self.lang, interval=self._current_interval_label()),
+                QSystemTrayIcon.Information,
+                2500,
+            )
+        QTimer.singleShot(500, trim_process_working_set)
+
+    def _periodic_ram_trim(self):
+        if self._closing:
+            return
+        w = self._win_alive()
+        if w is None or not w.isVisible():
+            trim_process_working_set()
+
+    def update_shortcut_icon_async(self, ico_p: str, is_custom: bool):
+        threading.Thread(
+            target=lambda: self.signals.shortcut_icon_done.emit(is_custom, update_desktop_shortcut_icon(ico_p)),
+            daemon=True,
+        ).start()
+
+    def _on_shortcut_icon_done(self, is_custom: bool, ok: bool):
+        APP_LOG.info(f"Desktop shortcut icon updated={ok} (custom={is_custom})")
+
+    # ---------------- Background HID / Battery / Hotplug / Conflict / Game Workers ----------------
+
+    def check_driver_conflict(self):
+        if self._conflict_busy:
+            return
+        self._conflict_busy = True
+        threading.Thread(target=self._conflict_scan_worker, daemon=True).start()
+
+    def _conflict_scan_worker(self):
+        try:
+            procs = detect_conflicting_processes()
+            if procs:
+                self.signals.conflict_found.emit(procs)
+        finally:
+            self._conflict_busy = False
+
+    def _on_conflict_found(self, procs: list):
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_conflict_found(procs)
+        else:
+            APP_LOG.warn(f"Detected conflicting driver processes while in tray: {', '.join(procs)}")
+
+    def close_conflicts_async(self):
+        threading.Thread(target=self._conflict_close_worker, daemon=True).start()
+
+    def _conflict_close_worker(self):
+        close_conflicting_processes()
+        self.signals.conflict_closed.emit()
+
+    def _on_conflict_closed(self):
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_conflict_closed()
+
+    def _check_hotplug_transition(self):
+        if self._hotplug_busy:
+            return
+        self._hotplug_busy = True
+        threading.Thread(target=self._hotplug_worker, daemon=True).start()
+
+    def _hotplug_worker(self):
+        try:
+            has_wired = False
+            has_wireless = False
+            for d in hid.enumerate():
+                vid = d.get("vendor_id", 0)
+                pid = d.get("product_id", 0)
+                if pid in VALID_PIDS and d.get("usage_page") == VENDOR_USAGE_PAGE and d.get("usage") == VENDOR_USAGE:
+                    if vid == VID_WIRED:
+                        has_wired = True
+                    elif vid == VID_WIRELESS:
+                        has_wireless = True
+            sig = (has_wired, has_wireless)
+            if self._last_device_signature is None:
+                self._last_device_signature = sig
+                return
+            if sig != self._last_device_signature:
+                prev_wired, _ = self._last_device_signature
+                self._last_device_signature = sig
+                with self.driver.lock:
+                    self.driver.enumerate_devices()
+                self.signals.hotplug_changed.emit(prev_wired, has_wired, has_wireless)
+        except Exception as ex:
+            APP_LOG.warn(f"Hot-plug check error: {ex}")
+        finally:
+            self._hotplug_busy = False
+
+    def _on_hotplug_changed(self, prev_wired: bool, has_wired: bool, has_wireless: bool):
+        self.refresh_tray()
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_hotplug_changed(prev_wired, has_wired, has_wireless)
+        if prev_wired and not has_wired and has_wireless:
+            APP_LOG.info("Hot-plug: USB cable unplugged -> switched to 2.4G Dongle")
+            QTimer.singleShot(600, self.trigger_battery_poll)
+            QTimer.singleShot(900, self.trigger_initial_hw_read)
+        elif not prev_wired and has_wired:
+            APP_LOG.info("Hot-plug: USB cable connected -> switched to USB Wired")
+            QTimer.singleShot(600, self.trigger_initial_hw_read)
+            QTimer.singleShot(900, self.trigger_battery_poll)
+        elif has_wired or has_wireless:
+            QTimer.singleShot(500, self.trigger_initial_hw_read)
+            QTimer.singleShot(800, self.trigger_battery_poll)
+
+    def trigger_initial_hw_read(self) -> bool:
+        if self._hw_read_busy:
+            return False
+        self._hw_read_busy = True
+        threading.Thread(target=self._init_read_worker, daemon=True).start()
+        return True
+
+    def _init_read_worker(self):
+        ok, msg = self.driver.read_hardware_state()
+        self.signals.init_read_done.emit(ok, msg)
+
+    def _on_init_read_done(self, ok: bool, msg: str):
+        self._hw_read_busy = False
+        if self._closing:
+            return
+        APP_LOG.hid(msg)
+        if ok:
+            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
+            self.settings["motion_sync"] = bool(self.driver.motion_sync)
+            self.settings["angle_snap"] = bool(self.driver.angle_snap)
+            self.settings["ripple_control"] = bool(self.driver.ripple_control)
+            self.settings["scroll_direction"] = 1 if self.driver.scroll_direction else 0
+            save_settings(self.settings)
+        self.refresh_tray()
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_init_read_done(ok)
+
+    def trigger_battery_poll(self, manual: bool = False) -> bool:
+        if self._poll_busy:
+            return False
+        self._poll_busy = True
+        if manual:
+            self._manual_poll_pending = True
+        threading.Thread(target=self._poll_worker, daemon=True).start()
+        return True
+
+    def _poll_worker(self):
+        ok, msg = self.driver.poll_battery_status()
+        self.signals.poll_done.emit(ok, msg)
+
+    def _on_poll_done(self, ok: bool, msg: str):
+        self._poll_busy = False
+        if self._closing:
+            return
+        APP_LOG.hid(msg)
+        manual_pending = self._manual_poll_pending
+        self._manual_poll_pending = False
+        self.refresh_tray()
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_poll_done(manual_pending)
+        if (
+            self.driver.battery_percent is not None
+            and self.driver.battery_percent < 20
+            and not self.driver.is_wired
+            and not self.driver.low_battery_warned
+        ):
+            self.driver.low_battery_warned = True
+            self.tray.showMessage(
+                tr("low_bat_title", self.lang),
+                tr("low_bat_body", self.lang, pct=self.driver.battery_percent),
+                QSystemTrayIcon.Warning,
+                5000,
+            )
+
+    def trigger_apply_to_hardware(self) -> bool:
+        if self._hw_apply_busy:
+            return False
+        self._hw_apply_busy = True
+        threading.Thread(target=self._apply_worker, daemon=True).start()
+        return True
+
+    def _apply_worker(self):
+        ok, msg = self.driver.apply_to_hardware(apply_buttons=True)
+        self.signals.apply_done.emit(ok, msg)
+
+    def trigger_apply_rate(self) -> bool:
+        if self._hw_apply_busy:
+            return False
+        self._hw_apply_busy = True
+        threading.Thread(target=self._apply_rate_worker, daemon=True).start()
+        return True
+
+    def _apply_rate_worker(self):
+        ok, msg = self.driver.apply_polling_rate_to_hardware()
+        self.signals.apply_done.emit(ok, msg)
+
+    def trigger_reset_buttons(self) -> bool:
+        if self._hw_apply_busy:
+            return False
+        self._hw_apply_busy = True
+        threading.Thread(target=self._reset_buttons_worker, daemon=True).start()
+        return True
+
+    def _reset_buttons_worker(self):
+        ok, msg = self.driver.reset_factory_buttons_on_hardware()
+        self.signals.apply_done.emit(ok, msg)
+
+    def trigger_factory_reset(self) -> bool:
+        if self._hw_apply_busy:
+            return False
+        self._hw_apply_busy = True
+        threading.Thread(target=self._factory_reset_worker, daemon=True).start()
+        return True
+
+    def _factory_reset_worker(self):
+        ok, msg = self.driver.restore_factory_settings_on_hardware()
+        self.signals.apply_done.emit(ok, msg)
+
+    def _on_apply_done(self, ok: bool, msg: str):
+        self._hw_apply_busy = False
+        if self._closing:
+            return
+        APP_LOG.hid(msg)
+        if ok:
+            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
+            self.settings["motion_sync"] = bool(self.driver.motion_sync)
+            self.settings["angle_snap"] = bool(self.driver.angle_snap)
+            self.settings["ripple_control"] = bool(self.driver.ripple_control)
+            self.settings["scroll_direction"] = 1 if self.driver.scroll_direction else 0
+            save_settings(self.settings)
+        self.refresh_tray()
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_apply_done(ok)
+
+    def _on_hw_dpi_changed(self, idx: int):
+        if self._closing or not (0 <= idx < 6):
+            return
+        with self.driver.lock:
+            self.driver.active_dpi_stage = idx
+            dpi_val = self.driver.dpi_values[idx]
+            rate = self.driver.polling_rate
+        self._last_applied_hw_tuple = (idx, rate)
+        self.settings["active_dpi_stage"] = idx
+        if self.active_game_profile_id is None:
+            self.default_profile["dpi_stage"] = idx
+            self.settings["default_profile"] = dict(self.default_profile)
+        save_settings(self.settings)
+        self.refresh_tray()
+        msg = tr("dpi_hw_synced_status", self.lang, n=idx + 1, dpi=ltr(f"{dpi_val} DPI"))
+        APP_LOG.hid(msg)
+        w = self._win_alive()
+        if w is not None:
+            w.default_profile["dpi_stage"] = self.default_profile["dpi_stage"]
+            w.on_host_hw_dpi_changed(idx, msg)
+
+    def _get_game_profile_by_id(self, profile_id: str | None) -> dict | None:
+        if not profile_id:
+            return None
+        for p in self.game_profiles:
+            if p.get("id") == profile_id:
+                return p
+        return None
+
+    def _poll_foreground_game(self):
+        if not self.game_profiles and self.active_game_profile_id is None and not self._pending_default_revert:
+            return
+        if (
+            not any(p.get("enabled", True) for p in self.game_profiles)
+            and self.active_game_profile_id is None
+            and not self._pending_default_revert
+        ):
+            return
+
+        exe_name, _ = get_foreground_exe_info()
+        matched = None
+        if exe_name:
+            for p in self.game_profiles:
+                if p.get("enabled", True) and p.get("exe_name", "").lower() == exe_name:
+                    matched = p
+                    break
+
+        w = self._win_alive()
+        if matched is not None:
+            pid = matched["id"]
+            self._pending_default_revert = False
+            if self.active_game_profile_id == pid:
+                if self.exit_countdown_sec > 0 or self.game_countdown_timer.isActive():
+                    self.game_countdown_timer.stop()
+                    self.exit_countdown_sec = 0
+                    if w is not None:
+                        w.on_host_game_state_changed(rebuild=False)
+                if not self._active_profile_applied:
+                    self.apply_game_or_default_async(
+                        matched["dpi_stage"], matched["polling_rate"],
+                        profile_name=matched["name"], is_default=False, profile_id=pid,
+                    )
+                return
+
+            self.game_countdown_timer.stop()
+            self.exit_countdown_sec = 0
+            self.active_game_profile_id = pid
+            self._active_profile_applied = False
+            if w is not None:
+                w.on_host_game_state_changed(rebuild=True)
+            self.apply_game_or_default_async(
+                matched["dpi_stage"], matched["polling_rate"],
+                profile_name=matched["name"], is_default=False, profile_id=pid,
+            )
+            return
+
+        if self.active_game_profile_id is not None:
+            active_p = self._get_game_profile_by_id(self.active_game_profile_id)
+            if active_p is None or not active_p.get("enabled", True) or self.game_exit_delay_sec <= 0:
+                self.revert_to_default_profile_now()
+            elif not self.game_countdown_timer.isActive():
+                self.exit_countdown_sec = self.game_exit_delay_sec
+                self.game_countdown_timer.start(1000)
+                if w is not None:
+                    w.on_host_game_state_changed(rebuild=False)
+        elif self._pending_default_revert:
+            self.apply_game_or_default_async(
+                self.default_profile["dpi_stage"],
+                self.default_profile["polling_rate"],
+                profile_name="",
+                is_default=True,
+            )
+
+    def _tick_game_exit_countdown(self):
+        if self.active_game_profile_id is None:
+            self.game_countdown_timer.stop()
+            self.exit_countdown_sec = 0
+            return
+        self.exit_countdown_sec -= 1
+        if self.exit_countdown_sec <= 0:
+            self.revert_to_default_profile_now()
+        else:
+            w = self._win_alive()
+            if w is not None:
+                w.on_host_game_state_changed(rebuild=False)
+
+    def revert_to_default_profile_now(self):
+        self.game_countdown_timer.stop()
+        self.exit_countdown_sec = 0
+        self.active_game_profile_id = None
+        self._active_profile_applied = False
+        self._pending_default_revert = True
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_game_state_changed(rebuild=True)
+        self.apply_game_or_default_async(
+            self.default_profile["dpi_stage"],
+            self.default_profile["polling_rate"],
+            profile_name="",
+            is_default=True,
+        )
+
+    def apply_game_or_default_async(
+        self,
+        dpi_stage: int,
+        polling_rate: str,
+        profile_name: str = "",
+        is_default: bool = False,
+        force: bool = False,
+        profile_id: str | None = None,
+    ):
+        if self._game_hw_busy or self._hw_apply_busy:
+            return
+        self._game_hw_busy = True
+        self._game_hw_target_pid = None if is_default else (profile_id or self.active_game_profile_id)
+        lang_snap = self.lang
+        threading.Thread(
+            target=self._game_profile_hw_worker,
+            args=(int(dpi_stage), str(polling_rate), profile_name, is_default, bool(force), lang_snap),
+            daemon=True,
+        ).start()
+
+    def _game_profile_hw_worker(
+        self,
+        dpi_stage: int,
+        polling_rate: str,
+        profile_name: str,
+        is_default: bool,
+        force: bool,
+        lang_snap: str,
+    ):
+        if not force:
+            ok_read, _ = self.driver.read_hardware_state()
+            if (
+                ok_read
+                and self.driver.active_dpi_stage == dpi_stage
+                and self.driver.polling_rate == polling_rate
+            ):
+                tag = profile_name if profile_name else ("Default Profile" if lang_snap == "en" else "الوضع الافتراضي")
+                msg = (
+                    f"🎮 [{tag}] already active on hardware ({DEFAULT_DPI_VALUES[max(0, min(5, dpi_stage))]} DPI • {polling_rate})"
+                    if lang_snap == "en"
+                    else f"🎮 [{tag}] مطبّق بالفعل على الماوس ({DEFAULT_DPI_VALUES[max(0, min(5, dpi_stage))]} DPI • {polling_rate})"
+                )
+                self.signals.game_profile_done.emit(True, msg, "", "", False)
+                return
+
+        ok, msg = self.driver.apply_profile_to_hardware(dpi_stage, polling_rate, profile_name=profile_name)
+        dpi_txt = ltr(f"{DEFAULT_DPI_VALUES[max(0, min(5, dpi_stage))]} DPI")
+        if ok:
+            if is_default:
+                t_title = tr("gp_default_title", lang_snap)
+                t_body = tr("gp_default_body", lang_snap, dpi=dpi_txt, rate=ltr(polling_rate))
+            else:
+                t_title = tr("gp_toast_title", lang_snap, name=profile_name)
+                t_body = tr("gp_toast_body", lang_snap, name=profile_name, dpi=dpi_txt, rate=ltr(polling_rate))
+            self.signals.game_profile_done.emit(True, msg, t_title, t_body, True)
+        else:
+            self.signals.game_profile_done.emit(False, msg, "", "", False)
+
+    def _on_game_profile_done(self, ok: bool, msg: str, toast_title: str, toast_body: str, show_toast: bool):
+        self._game_hw_busy = False
+        target_pid = self._game_hw_target_pid
+        APP_LOG.hid(msg)
+        if ok:
+            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
+            if target_pid is None:
+                self._pending_default_revert = False
+            elif self.active_game_profile_id == target_pid:
+                self._active_profile_applied = True
+        else:
+            if target_pid is None:
+                self._pending_default_revert = True
+            elif self.active_game_profile_id == target_pid:
+                self._active_profile_applied = False
+        self.refresh_tray()
+        w = self._win_alive()
+        if w is not None:
+            w.on_host_game_profile_done(ok, toast_body)
+        if show_toast and toast_title:
+            try:
+                self.tray.showMessage(toast_title, toast_body, QSystemTrayIcon.Information, 3500)
+            except Exception as ex:
+                APP_LOG.warn(f"Tray toast warning: {ex}")
+
+    def quit_app(self):
+        self._closing = True
+        self.driver.stop_hid_listener()
+        for t in (
+            self.battery_timer,
+            self.hotplug_timer,
+            self.game_monitor_timer,
+            self.game_countdown_timer,
+            self.ram_trim_timer,
+        ):
+            try:
+                t.stop()
+            except Exception as ex:
+                APP_LOG.warn(f"Timer stop warning: {ex}")
+        self.destroy_main_window(show_tray_notice=False)
         try:
             self.tray.hide()
             self.tray.deleteLater()
         except Exception as ex:
             APP_LOG.warn(f"Tray cleanup warning: {ex}")
+        try:
+            self._msg_window.deleteLater()
+        except Exception:
+            pass
         QApplication.instance().quit()
 
 
@@ -8981,12 +10279,20 @@ if __name__ == "__main__":
             )
         except Exception as ex:
             _log_warn(f"AppUserModelID warning: {ex}")
+        # Auto-migrate existing HKCU Run registry entry to include --tray
+        auto_migrate_windows_autostart_registry()
+
         app = QApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)
         ui_font = load_bundled_fonts()
         app.setFont(QFont(ui_font, FONT["base"]))
-        win = GM80PlusGlassWindow(drv, ui_font=ui_font)
-        win.show()
+
+        host = AppTrayHost(drv, ui_font=ui_font)
+        start_in_tray = ("--tray" in sys.argv) or bool(host.settings.get("start_minimized_in_tray", True))
+        if not start_in_tray:
+            host.open_main_window()
+        # Trim process working set 2.5s after event loop starts
+        QTimer.singleShot(2500, trim_process_working_set)
         sys.exit(app.exec())
     finally:
         try:
