@@ -122,17 +122,6 @@ DEFAULT_DPI_COLORS = [
 DPI_COLOR_NAMES_AR = ["أحمر", "أخضر", "أزرق", "أصفر", "سماوي", "بنفسجي"]
 DPI_COLOR_NAMES_EN = ["Red", "Green", "Blue", "Yellow", "Cyan", "Purple"]
 
-# Auto Battery Polling Interval Options: (seconds, Arabic label, English label)
-BAT_POLL_OPTIONS = [
-    (0,   "يدوي فقط",     "Manual Only"),
-    (10,  "كل 10 ثواني",  "Every 10s"),
-    (30,  "كل 30 ثانية",  "Every 30s"),
-    (60,  "كل 1 دقيقة",   "Every 1 min"),
-    (180, "كل 3 دقائق",   "Every 3 min"),
-    (300, "كل 5 دقائق",   "Every 5 min"),
-    (600, "كل 10 دقائق",  "Every 10 min"),
-]
-
 MUTEX_NAME = "Local\\AigoGM80PlusControlCenter_SingleInstance_Mutex"
 SHOW_WINDOW_MSG_NAME = "AigoGM80PlusControlCenter_ShowWindow_Msg"
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -142,7 +131,6 @@ GAME_POLL_INTERVAL_MS = 1500
 WALLPAPER_MODES = ("none", "static", "slideshow", "animated")
 WALLPAPER_FIT_MODES = ("smart_fill", "fit", "stretch", "center", "tile")
 WALLPAPER_FOCUS_MODES = ("top", "center", "bottom")
-BATTERY_STYLES = ("classic", "pill", "ring", "vertical", "segmented")
 WALLPAPER_INTERVAL_OPTIONS = [
     (10,   "كل 10 ثواني",  "Every 10s"),
     (30,   "كل 30 ثانية",  "Every 30s"),
@@ -167,9 +155,8 @@ DEFAULT_SETTINGS = {
     "angle_snap": False,
     "ripple_control": False,
     "scroll_direction": 0,
-    "battery_poll_seconds": 180,
-    "battery_style": "classic",
-    "battery_tray_style": True,
+    "lod_height": 1,
+    "esports_mode": 1,
     "custom_icon": "",
     "wallpaper_mode": "none",
     "wallpaper_file": "",
@@ -308,6 +295,174 @@ def preset_index_for_hw_code(code: tuple[int, int, int, int], fallback_ui_idx: i
         return BUTTON_INDEX_BY_CODE[code]
     hw_slot = UI_BUTTON_HW_SLOTS[fallback_ui_idx] if 0 <= fallback_ui_idx < len(UI_BUTTON_HW_SLOTS) else 0
     return BUTTON_INDEX_BY_CODE.get(DEFAULT_BUTTON_CODES[hw_slot], 0)
+
+
+# Windows Raw Input / Media / Keyboard reverse-lookup tables for Interactive Mouse Preview
+WM_INPUT = 0x00FF
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
+WM_APPCOMMAND = 0x0319
+
+RID_INPUT = 0x10000003
+RIDI_PREPARSEDDATA = 0x20000005
+RIDEV_REMOVE = 0x00000001
+RIM_TYPEKEYBOARD = 1
+RIM_TYPEHID = 2
+RI_KEY_BREAK = 0x0001
+HIDP_STATUS_SUCCESS = 0x00110000
+
+VK_TO_CONSUMER_CODE: dict[int, tuple[int, int, int, int]] = {
+    0xAF: (0x30, 0xE9, 0x00, 0x00),  # VK_VOLUME_UP
+    0xAE: (0x30, 0xEA, 0x00, 0x00),  # VK_VOLUME_DOWN
+    0xAD: (0x30, 0xE2, 0x00, 0x00),  # VK_VOLUME_MUTE
+    0xB3: (0x30, 0xCD, 0x00, 0x00),  # VK_MEDIA_PLAY_PAUSE
+    0xB2: (0x30, 0xB7, 0x00, 0x00),  # VK_MEDIA_STOP
+    0xB0: (0x30, 0xB5, 0x00, 0x00),  # VK_MEDIA_NEXT_TRACK
+    0xB1: (0x30, 0xB6, 0x00, 0x00),  # VK_MEDIA_PREV_TRACK
+    0xB7: (0x30, 0x92, 0x01, 0x00),  # VK_LAUNCH_APP2 (Calculator)
+}
+
+APPCOMMAND_TO_BUTTON_CODE: dict[int, tuple[int, int, int, int]] = {
+    8: (0x30, 0xE2, 0x00, 0x00),   # APPCOMMAND_VOLUME_MUTE
+    9: (0x30, 0xEA, 0x00, 0x00),   # APPCOMMAND_VOLUME_DOWN
+    10: (0x30, 0xE9, 0x00, 0x00),  # APPCOMMAND_VOLUME_UP
+    11: (0x30, 0xB5, 0x00, 0x00),  # APPCOMMAND_MEDIA_NEXTTRACK
+    12: (0x30, 0xB6, 0x00, 0x00),  # APPCOMMAND_MEDIA_PREVIOUSTRACK
+    13: (0x30, 0xB7, 0x00, 0x00),  # APPCOMMAND_MEDIA_STOP
+    14: (0x30, 0xCD, 0x00, 0x00),  # APPCOMMAND_MEDIA_PLAY_PAUSE
+    18: (0x30, 0x92, 0x01, 0x00),  # APPCOMMAND_LAUNCH_APP2
+}
+
+CONSUMER_USAGE_TO_BUTTON_CODE: dict[int, tuple[int, int, int, int]] = {
+    0x00E9: (0x30, 0xE9, 0x00, 0x00),  # Volume Increment
+    0x00EA: (0x30, 0xEA, 0x00, 0x00),  # Volume Decrement
+    0x00E2: (0x30, 0xE2, 0x00, 0x00),  # Mute
+    0x00CD: (0x30, 0xCD, 0x00, 0x00),  # Play / Pause
+    0x00B7: (0x30, 0xB7, 0x00, 0x00),  # Stop
+    0x00B5: (0x30, 0xB5, 0x00, 0x00),  # Scan Next Track
+    0x00B6: (0x30, 0xB6, 0x00, 0x00),  # Scan Previous Track
+    0x0192: (0x30, 0x92, 0x01, 0x00),  # AL Calculator
+}
+
+VK_TO_HID_KEYBOARD_USAGE: dict[int, int] = {
+    **{0x41 + i: 0x04 + i for i in range(26)},  # A..Z
+    **{0x31 + i: 0x1E + i for i in range(9)},   # 1..9
+    0x30: 0x27,  # 0
+    0x0D: 0x28,  # Enter
+    0x1B: 0x29,  # Escape
+    0x08: 0x2A,  # Backspace
+    0x09: 0x2B,  # Tab
+    0x20: 0x2C,  # Space
+    **{0x70 + i: 0x3A + i for i in range(12)},  # F1..F12
+    0x2C: 0x46,  # Print Screen
+    0x2D: 0x49,  # Insert
+    0x24: 0x4A,  # Home
+    0x21: 0x4B,  # Page Up
+    0x2E: 0x4C,  # Delete
+    0x23: 0x4D,  # End
+    0x22: 0x4E,  # Page Down
+    0x27: 0x4F,  # Right Arrow
+    0x25: 0x50,  # Left Arrow
+    0x28: 0x51,  # Down Arrow
+    0x26: 0x52,  # Up Arrow
+}
+
+
+class _RAWINPUTDEVICE(ctypes.Structure):
+    _fields_ = [
+        ("usUsagePage", wintypes.USHORT),
+        ("usUsage", wintypes.USHORT),
+        ("dwFlags", wintypes.DWORD),
+        ("hwndTarget", wintypes.HWND),
+    ]
+
+
+class _RAWINPUTHEADER(ctypes.Structure):
+    _fields_ = [
+        ("dwType", wintypes.DWORD),
+        ("dwSize", wintypes.DWORD),
+        ("hDevice", wintypes.HANDLE),
+        ("wParam", wintypes.WPARAM),
+    ]
+
+
+class _RAWKEYBOARD(ctypes.Structure):
+    _fields_ = [
+        ("MakeCode", wintypes.USHORT),
+        ("Flags", wintypes.USHORT),
+        ("Reserved", wintypes.USHORT),
+        ("VKey", wintypes.USHORT),
+        ("Message", wintypes.UINT),
+        ("ExtraInformation", wintypes.ULONG),
+    ]
+
+
+class _RAWHID_HDR(ctypes.Structure):
+    _fields_ = [
+        ("dwSizeHid", wintypes.DWORD),
+        ("dwCount", wintypes.DWORD),
+    ]
+
+
+_RAW_INPUT_APIS: tuple | None = None
+
+
+def _get_raw_input_apis():
+    """Lazily configure and cache 64-bit safe Win32 Raw Input and hid.dll bindings."""
+    global _RAW_INPUT_APIS
+    if _RAW_INPUT_APIS is not None:
+        return _RAW_INPUT_APIS
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.RegisterRawInputDevices.argtypes = [ctypes.POINTER(_RAWINPUTDEVICE), wintypes.UINT, wintypes.UINT]
+    u32.RegisterRawInputDevices.restype = wintypes.BOOL
+    u32.GetRawInputData.argtypes = [
+        ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p,
+        ctypes.POINTER(wintypes.UINT), wintypes.UINT,
+    ]
+    u32.GetRawInputData.restype = wintypes.UINT
+    u32.GetRawInputDeviceInfoW.argtypes = [
+        wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p, ctypes.POINTER(wintypes.UINT),
+    ]
+    u32.GetRawInputDeviceInfoW.restype = wintypes.UINT
+    u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    u32.GetAsyncKeyState.restype = ctypes.c_short
+
+    hid_dll = ctypes.WinDLL("hid", use_last_error=True)
+    hid_dll.HidP_GetUsages.argtypes = [
+        ctypes.c_int, wintypes.USHORT, wintypes.USHORT,
+        ctypes.POINTER(wintypes.USHORT), ctypes.POINTER(wintypes.ULONG),
+        ctypes.c_void_p, ctypes.c_char_p, wintypes.ULONG,
+    ]
+    hid_dll.HidP_GetUsages.restype = ctypes.c_uint32
+    _RAW_INPUT_APIS = (u32, hid_dll)
+    return _RAW_INPUT_APIS
+
+
+def _get_async_modifier_mask() -> int:
+    """Return YJX-CHIP modifier bitmask (Ctrl=1, Shift=2, Alt=4, Win=8) from Windows key state."""
+    u32, _ = _get_raw_input_apis()
+    mask = 0
+    if u32.GetAsyncKeyState(0x11) & 0x8000:
+        mask |= 0x01
+    if u32.GetAsyncKeyState(0x10) & 0x8000:
+        mask |= 0x02
+    if u32.GetAsyncKeyState(0x12) & 0x8000:
+        mask |= 0x04
+    if (u32.GetAsyncKeyState(0x5B) & 0x8000) or (u32.GetAsyncKeyState(0x5C) & 0x8000):
+        mask |= 0x08
+    return mask
+
+
+def find_ui_buttons_for_action_code(
+    button_codes: list[tuple[int, int, int, int]],
+    action_code: tuple[int, int, int, int],
+) -> list[int]:
+    """Reverse-lookup UI button indices (0..6, representing buttons 1..7) mapped to action_code."""
+    matched: list[int] = []
+    for ui_idx, hw_slot in enumerate(UI_BUTTON_HW_SLOTS):
+        if hw_slot < len(button_codes) and tuple(button_codes[hw_slot]) == action_code:
+            matched.append(ui_idx)
+    return matched
 
 
 def _log_warn(msg: str):
@@ -527,21 +682,14 @@ def load_settings() -> dict:
     cfg["scroll_direction"] = (
         1 if raw_scroll == 1 else 0
     ) if (isinstance(raw_scroll, int) and not isinstance(raw_scroll, bool)) else DEFAULT_SETTINGS["scroll_direction"]
-    cfg["battery_poll_seconds"] = (
-        loaded["battery_poll_seconds"]
-        if (loaded and isinstance(loaded.get("battery_poll_seconds"), int) and not isinstance(loaded.get("battery_poll_seconds"), bool) and loaded["battery_poll_seconds"] >= 0)
-        else DEFAULT_SETTINGS["battery_poll_seconds"]
-    )
-    cfg["battery_style"] = (
-        loaded["battery_style"]
-        if (loaded and loaded.get("battery_style") in BATTERY_STYLES)
-        else DEFAULT_SETTINGS["battery_style"]
-    )
-    cfg["battery_tray_style"] = (
-        loaded["battery_tray_style"]
-        if (loaded and isinstance(loaded.get("battery_tray_style"), bool))
-        else DEFAULT_SETTINGS["battery_tray_style"]
-    )
+    raw_lod = loaded.get("lod_height") if loaded else None
+    cfg["lod_height"] = (
+        2 if raw_lod == 2 else 1
+    ) if (isinstance(raw_lod, int) and not isinstance(raw_lod, bool)) else DEFAULT_SETTINGS["lod_height"]
+    raw_esp = loaded.get("esports_mode") if loaded else None
+    cfg["esports_mode"] = (
+        2 if raw_esp == 2 else 1
+    ) if (isinstance(raw_esp, int) and not isinstance(raw_esp, bool)) else DEFAULT_SETTINGS["esports_mode"]
     cfg["custom_icon"] = (
         loaded["custom_icon"]
         if (loaded and isinstance(loaded.get("custom_icon"), str))
@@ -1354,12 +1502,9 @@ class YJXGM80PlusDriver:
         self.wired_path = None
         self.wireless_path = None
         self.active_path = None
-        self.active_vid = 0
-        self.active_pid = 0
         self.is_wired = False
         self.is_wireless = False
         self.is_bluetooth = False
-        self.bt_device_name = ""
         self.firmware_info = ""
         self.serial_number = ""
 
@@ -1374,25 +1519,20 @@ class YJXGM80PlusDriver:
         self.angle_snap = False            # sensor_flag bit 0 (0x01)
         self.ripple_control = False        # sensor_flag bit 4 (0x10)
         self.scroll_direction = 0          # 0 = Forward, 1 = Reverse (scroll_flag)
+        self.lod_height = 1                # TX[50]/RX[49]: 1 = 1.0mm, 2 = 2.0mm (liftoff_height)
+        self.esports_mode = 1              # TX[54]/RX[53]: 1 = Normal, 2 = E-Sports (e-sports_flag)
 
         # Preserved raw hardware bytes from CMD 0x0E so we never corrupt factory sensor/sleep registers
         self._hw_reserved_mode = 0x03
-        self._hw_reserved_scroll = 0x00
-        self._hw_reserved_b49 = 0x01
         self._hw_reserved_b50 = 0x20
         self._hw_reserved_b52 = 0x01
-        self._hw_reserved_b53 = 0x01
-        self._hw_led_order = "RGB"
 
         # Battery state
         self.lang = "ar"                   # UI language: "ar" (default) or "en"
         self.battery_percent = None        # Real int 1..100 ONLY if CMD 0x30 returns valid reading
         self.battery_voltage = None
-        self.battery_charging = None       # True = USB-C cable present, False = on battery, None = unknown
         self.battery_sleeping = False      # True when mouse did not answer CMD 0x30 (deep sleep)
-        self.battery_raw_hex = ""          # Raw reply bytes of the last live CMD 0x30
         self.last_poll_str = ""
-        self.last_ack_hex = ""
         self.low_battery_warned = False
 
         # Non-blocking background HID listener state for hardware DPI button sync
@@ -1467,8 +1607,9 @@ class YJXGM80PlusDriver:
         stage_1based = max(1, min(6, self.active_dpi_stage + 1))
         mode_byte = self._hw_reserved_mode if self._hw_reserved_mode > 0 else 0x03
         scroll_byte = 1 if self.scroll_direction else 0
+        lod_byte = 2 if self.lod_height == 2 else 1
+        esports_byte = 2 if self.esports_mode == 2 else 1
         sensor_byte = self._compose_sensor_byte()
-        self._hw_reserved_scroll = scroll_byte
         self._hw_reserved_b50 = sensor_byte
 
         payload_0f = bytearray(46)
@@ -1482,11 +1623,11 @@ class YJXGM80PlusDriver:
             payload_0f[5 + i * 2] = v & 0xFF
             payload_0f[6 + i * 2] = (v >> 8) & 0xFF
         payload_0f[40] = scroll_byte
-        payload_0f[41] = self._hw_reserved_b49
+        payload_0f[41] = lod_byte
         payload_0f[42] = sensor_byte
         payload_0f[43] = max(1, min(20, int(self.debounce_ms)))
         payload_0f[44] = self._hw_reserved_b52
-        payload_0f[45] = self._hw_reserved_b53
+        payload_0f[45] = esports_byte
 
         pkt_0f = bytearray(65)
         pkt_0f[0:9] = [0x00, 0x55, 0x0F, 0xAE, 0x00, 0x2E, 0x01, 0x01, 0x01]
@@ -1683,7 +1824,6 @@ class YJXGM80PlusDriver:
                     raw = self._normalize_hid_packet(resp)
                     if len(raw) >= 4 and raw[0] == 0xAA:
                         if expect_cmd is None or raw[1] == expect_cmd:
-                            self.last_ack_hex = " ".join(f"{b:02X}" for b in raw[:16])
                             return raw
                     # Non-matching packet arrived before our ACK — route to hardware notification parser
                     self._handle_incoming_packet(raw, ignore_cmd=expect_cmd)
@@ -1771,8 +1911,6 @@ class YJXGM80PlusDriver:
         if self.wired_path:
             self.connected = True
             self.active_path = self.wired_path
-            self.active_vid = wired_info["vendor_id"]
-            self.active_pid = wired_info["product_id"]
             self.serial_number = wired_info.get("serial_number") or ""
             self.is_wired = True
             self.is_wireless = bool(self.wireless_path)
@@ -1780,24 +1918,19 @@ class YJXGM80PlusDriver:
         elif self.wireless_path:
             self.connected = True
             self.active_path = self.wireless_path
-            self.active_vid = wireless_info["vendor_id"]
-            self.active_pid = wireless_info["product_id"]
             self.serial_number = wireless_info.get("serial_number") or ""
             self.is_wired = False
             self.is_wireless = True
             self.is_bluetooth = False
         else:
             self.active_path = None
-            self.active_vid = 0
-            self.active_pid = 0
             self.is_wired = False
             self.is_wireless = False
             if check_bt_fallback:
-                bt_ok, bt_name, bt_bat = self._detect_bluetooth_mouse()
+                bt_ok, _, bt_bat = self._detect_bluetooth_mouse()
                 if bt_ok:
                     self.connected = True
                     self.is_bluetooth = True
-                    self.bt_device_name = bt_name
                     if bt_bat is not None:
                         self.battery_percent = bt_bat
                         self.battery_voltage = percent_to_voltage(bt_bat)
@@ -1843,9 +1976,8 @@ class YJXGM80PlusDriver:
                     if 200 <= val <= 26000:
                         self.dpi_values[i] = val
 
-                self._hw_reserved_scroll = r_cfg[48]
                 self.scroll_direction = 1 if (r_cfg[48] & 0x01) else 0
-                self._hw_reserved_b49 = r_cfg[49]
+                self.lod_height = 2 if r_cfg[49] == 2 else 1
                 self._hw_reserved_b50 = r_cfg[50]
                 self.motion_sync = bool(r_cfg[50] & 0x20)
                 self.ripple_control = bool(r_cfg[50] & 0x10)
@@ -1853,7 +1985,7 @@ class YJXGM80PlusDriver:
                 deb = r_cfg[51]
                 self.debounce_ms = max(1, min(20, deb if deb > 0 else 8))
                 self._hw_reserved_b52 = r_cfg[52]
-                self._hw_reserved_b53 = r_cfg[53]
+                self.esports_mode = 2 if r_cfg[53] == 2 else 1
 
                 # 3. Read Button Map (CMD 0x08: Bank (0,0,0) is primary factory table in 0x42b708/0x42b870, fallback Bank (1,1,1))
                 r_btn = self._txrx(self.active_path, self.build_packet(0x08, 0xA5, 0x20, 0, 0, 0, 0, 0), expect_cmd=0x08)
@@ -1872,9 +2004,11 @@ class YJXGM80PlusDriver:
                         parsed[5] = DEFAULT_BUTTON_CODES[5]  # Keep fixed non-remappable slot 5 intact
                         self.button_codes = parsed
 
+                lod_txt = "2.0mm" if self.lod_height == 2 else "1.0mm"
+                esp_txt = "On" if self.esports_mode == 2 else "Off"
                 if en:
-                    return (True, f"✅ Read onboard mouse memory (ACK 0xAA 0x0E) — {self.dpi_values[self.active_dpi_stage]} DPI @ {self.polling_rate} | Debounce {self.debounce_ms}ms")
-                return (True, f"✅ تمت قراءة ذاكرة الماوس الحقيقية (ACK 0xAA 0x0E) — {self.dpi_values[self.active_dpi_stage]} DPI @ {self.polling_rate} | Debounce {self.debounce_ms}ms")
+                    return (True, f"✅ Read onboard mouse memory (ACK 0xAA 0x0E) — {self.dpi_values[self.active_dpi_stage]} DPI @ {self.polling_rate} | Debounce {self.debounce_ms}ms | LOD {lod_txt} | E-Sports: {esp_txt}")
+                return (True, f"✅ تمت قراءة ذاكرة الماوس الحقيقية (ACK 0xAA 0x0E) — {self.dpi_values[self.active_dpi_stage]} DPI @ {self.polling_rate} | Debounce {self.debounce_ms}ms | LOD {lod_txt} | E-Sports: {esp_txt}")
             except Exception as e:
                 return (False, f"Error reading mouse: {e}" if en else f"خطأ أثناء قراءة الماوس: {e}")
 
@@ -1894,9 +2028,7 @@ class YJXGM80PlusDriver:
             # Reset every battery field so nothing stale can ever be displayed
             self.battery_percent = None
             self.battery_voltage = None
-            self.battery_charging = None
             self.battery_sleeping = False
-            self.battery_raw_hex = ""
             ts = self.last_poll_str
 
             if not self.enumerate_devices(check_bt_fallback=True):
@@ -1907,7 +2039,6 @@ class YJXGM80PlusDriver:
             if self.is_bluetooth:
                 self.battery_percent = None
                 self.battery_voltage = None
-                self.battery_charging = False
                 bt_ok, bt_name, bt_bat = self._detect_bluetooth_mouse()
                 if bt_bat is not None:
                     self.battery_percent = bt_bat
@@ -1917,38 +2048,28 @@ class YJXGM80PlusDriver:
                 return (False, f"🔵 [{ts}] Bluetooth: Windows did not report a battery level for the mouse" if en
                         else f"🔵 [{ts}] بلوتوث: ويندوز لم يُرجع نسبة بطارية للماوس")
 
-            # ---- USB/2.4G: live CMD 0x30 on MI_02 ----
+            # ---- USB/2.4G: Connection & wake status without static 80% 0x30 reading ----
             try:
-                self.battery_charging = bool(self.wired_path)  # USB-C cable present => charging
-                paths = []
-                if self.wireless_path:
-                    paths.append(("2.4G", self.wireless_path))
                 if self.wired_path:
-                    paths.append(("USB", self.wired_path))
+                    return (
+                        True,
+                        f"⚡ [{ts}] Connected (USB-C) • Charging" if en
+                        else f"⚡ [{ts}] متصل (USB-C) • يشحن",
+                    )
 
-                any_ack = False
-                for label, path in paths:
-                    r30 = self._txrx(path, self.build_packet(0x30, 0xA5, 0x0A), expect_cmd=0x30, retries=3)
-                    if not r30 or len(r30) < 10:
-                        continue
-                    any_ack = True
-                    self.battery_raw_hex = " ".join(f"{b:02X}" for b in r30[:16])
-                    lvl = r30[8]
-                    if 1 <= lvl <= 100:
-                        self.battery_percent = int(lvl)
-                        self.battery_voltage = percent_to_voltage(self.battery_percent)
-                        state_en = "Charging (USB-C)" if self.battery_charging else "Discharging (2.4G)"
-                        state_ar = "يشحن (USB-C)" if self.battery_charging else "تفريغ (2.4G)"
-                        return (True, f"🔋 [{ts}] Live CMD 0x30 [{label}]: {self.battery_percent}% (≈{self.battery_voltage:.2f}V) — {state_en} | raw: {self.battery_raw_hex}" if en
-                                else f"🔋 [{ts}] قراءة حية CMD 0x30 [{label}]: {self.battery_percent}% (≈{self.battery_voltage:.2f}V) — {state_ar} | raw: {self.battery_raw_hex}")
-
-                if any_ack:
-                    # Mouse replied but with no valid level (e.g. 0x00 over cable)
-                    if self.wired_path:
-                        return (True, f"⚡ [{ts}] USB-C cable connected — Charging (mouse reports no % over cable) | raw: {self.battery_raw_hex}" if en
-                                else f"⚡ [{ts}] كابل USB-C متصل — يشحن (الماوس لا يرسل نسبة عبر السلك) | raw: {self.battery_raw_hex}")
-                    return (False, f"📡 [{ts}] Mouse replied without a valid battery level | raw: {self.battery_raw_hex}" if en
-                            else f"📡 [{ts}] الماوس رد بدون نسبة بطارية صالحة | raw: {self.battery_raw_hex}")
+                if self.wireless_path:
+                    r_ping = self._txrx(
+                        self.wireless_path,
+                        self.build_packet(0x0E, 0xA5, 0x2E),
+                        expect_cmd=0x0E,
+                        retries=2,
+                    )
+                    if r_ping and len(r_ping) >= 13:
+                        return (
+                            True,
+                            f"📡 [{ts}] Connected (2.4G)" if en
+                            else f"📡 [{ts}] متصل (2.4G)",
+                        )
 
                 # No reply at all -> deep sleep
                 self.battery_sleeping = True
@@ -1989,6 +2110,8 @@ class YJXGM80PlusDriver:
         self.angle_snap = False
         self.ripple_control = False
         self.scroll_direction = 0
+        self.lod_height = 1
+        self.esports_mode = 1
         ok, msg = self.apply_to_hardware(apply_buttons=True)
         if ok:
             if self.lang == "en":
@@ -2226,7 +2349,11 @@ class YJXGM80PlusDriver:
                     # Mandatory Readback Verification (CMD 0x0E & CMD 0x08)
                     time.sleep(0.03)
                     r_verify = self._txrx(path, self.build_packet(0x0E, 0xA5, 0x2E), expect_cmd=0x0E, retries=2)
+                    lod_code = 2 if self.lod_height == 2 else 1
+                    esp_code = 2 if self.esports_mode == 2 else 1
                     rate_verified = bool(r_verify and len(r_verify) >= 54 and r_verify[10] == rate_code)
+                    lod_verified = bool(r_verify and len(r_verify) >= 54 and r_verify[49] == lod_code)
+                    esp_verified = bool(r_verify and len(r_verify) >= 54 and r_verify[53] == esp_code)
 
                     btn_verified = True
                     if apply_buttons:
@@ -2238,26 +2365,30 @@ class YJXGM80PlusDriver:
                                     btn_verified = False
                                     break
 
-                    if r0f and r22 and r23 and r09_ok and rate_verified and btn_verified:
+                    if r0f and r22 and r23 and r09_ok and rate_verified and lod_verified and esp_verified and btn_verified:
                         verified_modes.append(label)
                     else:
                         actual_rate = POLLING_RATE_FROM_CODE.get(r_verify[10], f"code={r_verify[10]}") if (r_verify and len(r_verify) > 10) else "No Readback"
-                        errors.append(f"{label}: Rate={actual_rate}, BtnOK={btn_verified}")
+                        actual_lod = r_verify[49] if (r_verify and len(r_verify) > 49) else "?"
+                        actual_esp = r_verify[53] if (r_verify and len(r_verify) > 53) else "?"
+                        errors.append(f"{label}: Rate={actual_rate}, LOD={actual_lod}, E-Sports={actual_esp}, BtnOK={btn_verified}")
                 except Exception as ex:
                     errors.append(f"{label}: {ex}")
 
             if verified_modes:
                 modes_txt = " + ".join(verified_modes)
+                lod_txt = "2.0mm" if self.lod_height == 2 else "1.0mm"
+                esp_txt = "On" if self.esports_mode == 2 else "Off"
                 if en:
                     return (
                         True,
                         f"✅ Success (Verified ACK 0xAA + Readback on {modes_txt}): Saved to onboard memory — "
-                        f"Stage {stage_1based} ({active_dpi_val} DPI) | {self.polling_rate} (r0e[10]={rate_code}) | Debounce {self.debounce_ms}ms | Buttons OK",
+                        f"Stage {stage_1based} ({active_dpi_val} DPI) | {self.polling_rate} (r0e[10]={rate_code}) | Debounce {self.debounce_ms}ms | LOD {lod_txt} | E-Sports: {esp_txt} | Buttons OK",
                     )
                 return (
                     True,
                     f"✅ Success (Verified ACK 0xAA + Readback على {modes_txt}): تم الحفظ في ذاكرة الماوس — "
-                    f"الدرجة {stage_1based} ({active_dpi_val} DPI) | {self.polling_rate} (r0e[10]={rate_code}) | Debounce {self.debounce_ms}ms | الأزرار مطابقة",
+                    f"الدرجة {stage_1based} ({active_dpi_val} DPI) | {self.polling_rate} (r0e[10]={rate_code}) | Debounce {self.debounce_ms}ms | LOD {lod_txt} | E-Sports: {esp_txt} | الأزرار مطابقة",
                 )
             if en:
                 return (False, f"❌ Write Failed: Verification failed ({'; '.join(errors)}).")
@@ -2295,6 +2426,8 @@ class YJXGM80PlusDriver:
                 "gm80_real_colors_v3": "1",
                 "report_rate": str(POLLING_RATES.get(self.polling_rate, 3)),
                 "button_respondtime": str(self.debounce_ms),
+                "liftoff_height": str(2 if self.lod_height == 2 else 1),
+                "e-sports_flag": str(2 if self.esports_mode == 2 else 1),
                 "dpi_index": str(self.active_dpi_stage),
                 "dpi_count": "6",
                 "dpi_flag": "6",
@@ -2472,13 +2605,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "conn_wired_24g": f"سلكي + {ltr('2.4G')} • {ltr('USB-C')}",
         "conn_wired": f"سلكي • {ltr('USB-C')}",
         "conn_24g": f"وايرلس • {ltr('2.4G')}",
-        "bat_checking": "جاري الفحص",
         "bat_offline": "غير متصل",
-        "bat_charging": "يشحن",
-        "bat_discharging": "على البطارية",
-        "bat_low": "بطارية منخفضة",
         "bat_sleep": "سكون",
         "bat_waiting": "بانتظار الرد",
+        "bat_connected_24g": f"متصل ({ltr('2.4G')})",
+        "bat_connected_usb_chg": f"متصل ({ltr('USB-C')}) • يشحن",
         "bat_last_updated": "آخر تحديث: {time}",
         # DPI tab
         "dpi_section_title": f"درجات {ltr('DPI')} الستة الثابتة ({ltr('800')} إلى {ltr('12000 DPI')})",
@@ -2508,6 +2639,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "scroll_dir_desc": "التبديل بين التمرير الطبيعي للأمام أو المعكوس لبكرة الماوس.",
         "scroll_dir_fwd": f"طبيعي ({ltr('Forward')})",
         "scroll_dir_rev": f"معكوس ({ltr('Reverse')})",
+        "lod_hdr": f"مسافة الرفع ({ltr('LOD')})",
+        "lod_desc": "الارتفاع الذي يتوقف عنده السنسور عن التتبع عند رفع الماوس عن السطح.",
+        "lod_1mm": ltr("1.0 mm"),
+        "lod_2mm": ltr("2.0 mm"),
+        "esports_hdr": f"وضع الأداء الرياضي ({ltr('E-Sports Mode')})",
+        "esports_desc": "تفعيل أقصى استجابة للسنسور للألعاب التنافسية (قد يزيد استهلاك البطارية قليلاً).",
+        "esports_normal": f"عادي ({ltr('Normal')})",
+        "esports_high": f"أداء عالي ({ltr('E-Sports')})",
         # Buttons tab
         "btn_section_title": "تخصيص أزرار الماوس السبعة",
         "btn_section_desc": "الأزرار الفعلية المدعومة في الفيرموير فقط — تُحفظ مباشرة في الذاكرة الداخلية للماوس.",
@@ -2555,13 +2694,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_nav_win_mouse": "مؤشر ويندوز",
         "set_nav_appearance": "المظهر",
         "set_nav_wallpaper": "الخلفية",
-        "set_nav_battery": "البطارية",
         "set_nav_icon": "أيقونة البرنامج",
         "set_sec_general_desc": "لغة التطبيق، سلوك النافذة والإغلاق، التشغيل في الخلفية، واستعادة ضبط المصنع.",
         "set_sec_win_mouse_desc": "التحكم المباشر في إعدادات مؤشر وبكرة ويندوز من النظام دون تعديل ذاكرة الماوس.",
         "set_sec_appearance_desc": "تخصيص مظهر التطبيق ولون التمييز فوراً بدون إعادة تشغيل.",
         "set_sec_wallpaper_desc": "خلفية اختيارية للنافذة مع تحكم كامل في التعتيم والتمويه وعتامة اللوحات.",
-        "set_sec_battery_desc": "ضبط وتيرة الاستعلام المباشر عن نسبة الشحن من الماوس.",
         "set_sec_icon_desc": "تخصيص أيقونة النافذة وشريط المهام واختصار سطح المكتب.",
         "set_theme_hdr": "مظهر التطبيق",
         "set_theme_desc": "اختر الوضع الداكن أو الفاتح أو اتبع إعدادات نظام ويندوز تلقائياً.",
@@ -2595,8 +2732,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "win_scroll_screen": "شاشة كاملة كل مرة",
         "win_dbl_hdr": f"سرعة النقر المزدوج ({ltr('Double-Click Speed')})",
         "win_dbl_desc": "تحديد المهلة الزمنية بين النقرتين لاعتبارها نقراً مزدوجاً (الافتراضي 550ms).",
-        "set_bat_hdr": "مؤقت فحص البطارية التلقائي",
-        "set_bat_desc": "يفحص البطارية مباشرة عبر الهاردوير بدون أي تقطيع؛ اختر «يدوي فقط» لإيقاف الفحص التلقائي.",
         "set_ico_desc": f"يدعم صيغ {ltr('.ico, .png, .jpg, .webp')} ويحدّث اختصار سطح المكتب تلقائياً.",
         "set_ico_active_default": f"الأيقونة الحالية: الافتراضية ({ltr('app_icon.ico')})",
         "set_ico_active_custom": "الأيقونة الحالية: مخصصة ({name})",
@@ -2624,17 +2759,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "wp_shuffle_lbl": "ترتيب عشوائي",
         "wp_anim_lbl": "حركة الخلفية",
         "wp_dim_lbl": "تعتيم الخلفية:",
-        "bat_style_hdr": "شكل مؤشر البطارية",
-        "bat_style_desc": "اختر تصميم مؤشر البطارية المعروض في الشريط العلوي مع حركة سلسة وتنبيه مرئي.",
-        "bat_style_classic": "بطارية أفقية",
-        "bat_style_pill": "كبسولة دائرية",
-        "bat_style_ring": "حلقة دائرية",
-        "bat_style_vertical": "بطارية رأسية",
-        "bat_style_segmented": "شرائح مقسّمة",
-        "bat_tray_style_hdr": "استخدام نفس الشكل في أيقونة شريط المهام",
-        "bat_tray_style_desc": "يعرض شكل مؤشر البطارية المختار داخل أيقونة البرنامج بجانب الساعة.",
-        "bat_preview_hdr": "معاينة حية",
-        "bat_preview_chg": "معاينة الشحن",
         "wp_blur_lbl": "تمويه الخلفية:",
         "wp_opacity_lbl": "عتامة اللوحات:",
         "wp_add_btn": "إضافة صور",
@@ -2682,11 +2806,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_ready": "جاهز — متصل بذاكرة الماوس الداخلية.",
         "toast_saved": "تم الحفظ في ذاكرة الماوس",
         "toast_read_ok": "تمت القراءة من ذاكرة الماوس",
-        "toast_rate_ok": "تم تطبيق معدل الاستجابة {rate}",
-        "toast_btns_restored": "تمت استعادة الأزرار الافتراضية",
         "toast_bat_ok": "البطارية: {pct}%",
         "toast_bat_sleep": "الماوس في وضع السكون — حرّكه للتحديث",
-        "toast_bat_charging": "كابل الشحن متصل",
+        "toast_bat_24g": f"متصل ({ltr('2.4G')})",
+        "toast_bat_usb_chg": f"متصل ({ltr('USB-C')}) • يشحن",
         "toast_hw_err": "تعذر الاتصال بالماوس — راجع سجل المطور للتفاصيل",
         "toast_bt_readonly": "التعديل يتطلب السلك أو دونجل 2.4G (البلوتوث يعمل بالإعدادات المحفوظة)",
         "status_reading": "جاري قراءة الإعدادات من الماوس...",
@@ -2700,8 +2823,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_start_min_on": "تم تفعيل البدء المصغر في شريط المهام دائماً.",
         "status_start_min_off": "تم إيقاف البدء المصغر (ستفتح النافذة عند التشغيل اليدوي).",
         "dpi_hw_synced_status": "تمت مزامنة زر الـ DPI من الماوس — الدرجة {n} ({dpi})",
-        "status_bat_manual": "تم ضبط فحص البطارية على الوضع اليدوي فقط.",
-        "status_bat_interval": "تم ضبط الفحص التلقائي للبطارية: {label}.",
         "status_icon_ok": "تم تحديث أيقونة البرنامج بنجاح.",
         "status_icon_reset": "تمت استعادة الأيقونة الافتراضية.",
         "status_orig_closed": f"تم التأكد من إغلاق أي نسخة من {ltr('GamingMouse')}.",
@@ -2717,7 +2838,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "tray_open": f"فتح مركز التحكم ({ltr('Aigo GM80 Plus')})",
         "tray_poll": "تحديث البطارية والحالة",
         "tray_quit": "إغلاق البرنامج نهائياً",
-        "tray_hidden_body": "البرنامج يعمل في الخلفية بجانب الساعة (فحص البطارية: {interval}).",
+        "tray_hidden_body": "البرنامج يعمل في الخلفية بجانب الساعة.",
         "low_bat_title": f"تنبيه بطارية {ltr('Aigo GM80 Plus')}",
         "low_bat_body": "شحن الماوس منخفض ({pct}%) — يرجى توصيل الشاحن.",
         "gp_toast_title": "وضع اللعبة: {name}",
@@ -2745,13 +2866,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "conn_wired_24g": "Wired + 2.4G • USB-C",
         "conn_wired": "Wired • USB-C",
         "conn_24g": "Wireless • 2.4G",
-        "bat_checking": "Checking",
         "bat_offline": "Offline",
-        "bat_charging": "Charging",
-        "bat_discharging": "On Battery",
-        "bat_low": "Low Battery",
         "bat_sleep": "Sleep",
         "bat_waiting": "Waiting",
+        "bat_connected_24g": "Connected (2.4G)",
+        "bat_connected_usb_chg": "Connected (USB-C) • Charging",
         "bat_last_updated": "Updated: {time}",
         # DPI tab
         "dpi_section_title": "6 Fixed DPI Stages (800 – 12000 DPI)",
@@ -2781,6 +2900,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "scroll_dir_desc": "Switch between standard Forward scrolling or Reversed wheel direction.",
         "scroll_dir_fwd": "Forward",
         "scroll_dir_rev": "Reverse",
+        "lod_hdr": "Lift-Off Distance (LOD)",
+        "lod_desc": "Height at which the sensor stops tracking when lifted off the surface.",
+        "lod_1mm": "1.0 mm",
+        "lod_2mm": "2.0 mm",
+        "esports_hdr": "E-Sports Mode",
+        "esports_desc": "Boosts sensor responsiveness for competitive gaming (slightly higher battery usage).",
+        "esports_normal": "Normal",
+        "esports_high": "E-Sports",
         # Buttons tab
         "btn_section_title": "7-Button Remapping",
         "btn_section_desc": "Only firmware-supported inputs — saved directly to mouse onboard flash memory.",
@@ -2828,13 +2955,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_nav_win_mouse": "Windows Mouse",
         "set_nav_appearance": "Appearance",
         "set_nav_wallpaper": "Wallpaper",
-        "set_nav_battery": "Battery",
         "set_nav_icon": "App Icon",
         "set_sec_general_desc": "App language, window close behavior, startup options, and factory hardware reset.",
         "set_sec_win_mouse_desc": "Control Windows pointer, scroll, and double-click settings directly via Windows API.",
         "set_sec_appearance_desc": "Customize theme mode and accent color instantly with no restart.",
         "set_sec_wallpaper_desc": "Optional background wallpaper with dim, blur, fit mode, and panel opacity controls.",
-        "set_sec_battery_desc": "Configure live hardware battery polling frequency.",
         "set_sec_icon_desc": "Customize window, system tray, and desktop shortcut icon.",
         "set_theme_hdr": "Theme Mode",
         "set_theme_desc": "Switch between Dark, Light, or automatically follow Windows system theme.",
@@ -2868,8 +2993,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "win_scroll_screen": "One Screen at a Time",
         "win_dbl_hdr": "Double-Click Speed",
         "win_dbl_desc": "Maximum interval between two clicks to register a double-click (Default: 550ms).",
-        "set_bat_hdr": "Auto Battery Check Interval",
-        "set_bat_desc": "Queries live mouse battery telemetry without stutter; choose Manual Only to disable automatic polling.",
         "set_ico_desc": "Supports .ico, .png, .jpg, and .webp images and updates your desktop shortcut icon automatically.",
         "set_ico_active_default": "Active icon: Default (app_icon.ico)",
         "set_ico_active_custom": "Active icon: Custom ({name})",
@@ -2897,17 +3020,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "wp_shuffle_lbl": "Shuffle",
         "wp_anim_lbl": "Animation",
         "wp_dim_lbl": "Dim:",
-        "bat_style_hdr": "Battery Indicator Style",
-        "bat_style_desc": "Choose how the battery level is displayed in the header status bar with smooth fill animations.",
-        "bat_style_classic": "Classic Horizontal",
-        "bat_style_pill": "Rounded Pill",
-        "bat_style_ring": "Circular Ring",
-        "bat_style_vertical": "Vertical Battery",
-        "bat_style_segmented": "Segmented Bars",
-        "bat_tray_style_hdr": "Use selected style in System Tray icon",
-        "bat_tray_style_desc": "Draws your chosen battery style directly inside the taskbar tray icon.",
-        "bat_preview_hdr": "Live Preview",
-        "bat_preview_chg": "Preview Charging",
         "wp_blur_lbl": "Blur:",
         "wp_opacity_lbl": "Panel Opacity:",
         "wp_add_btn": "Add Images",
@@ -2955,11 +3067,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_ready": "Ready — Direct mouse onboard memory control.",
         "toast_saved": "Saved to mouse",
         "toast_read_ok": "Read from mouse",
-        "toast_rate_ok": "Applied {rate}",
-        "toast_btns_restored": "Default buttons restored",
         "toast_bat_ok": "Battery: {pct}%",
         "toast_bat_sleep": "Mouse is sleeping — move it to refresh",
-        "toast_bat_charging": "USB-C cable connected",
+        "toast_bat_24g": "Connected (2.4G)",
+        "toast_bat_usb_chg": "Connected (USB-C) • Charging",
         "toast_hw_err": "Mouse communication failed — check Developer Log",
         "toast_bt_readonly": "Requires USB or 2.4G Dongle (Bluetooth uses saved onboard settings)",
         "status_reading": "Reading settings from mouse...",
@@ -2973,8 +3084,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_start_min_on": "Start minimized in tray enabled.",
         "status_start_min_off": "Start minimized in tray disabled (window opens on manual launch).",
         "dpi_hw_synced_status": "Hardware DPI button synced — Stage {n} ({dpi})",
-        "status_bat_manual": "Auto battery polling set to Manual Only.",
-        "status_bat_interval": "Auto battery polling: {label}.",
         "status_icon_ok": "App icon updated.",
         "status_icon_reset": "Restored default app icon.",
         "status_orig_closed": "Checked and closed any running GamingMouse process.",
@@ -2990,7 +3099,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "tray_open": "Open Control Center (Aigo GM80 Plus)",
         "tray_poll": "Refresh Battery & Status",
         "tray_quit": "Exit Application",
-        "tray_hidden_body": "Running in the system tray (Battery polling: {interval}).",
+        "tray_hidden_body": "Running in the background in the system tray.",
         "low_bat_title": "Aigo GM80 Plus Low Battery",
         "low_bat_body": "Mouse battery is low ({pct}%) — please connect charger.",
         "gp_toast_title": "Game Profile: {name}",
@@ -3220,7 +3329,7 @@ QFrame#Card, QFrame#HeaderCard, QFrame#FooterCard {{
     border: 1px solid {t["border"]};
     border-radius: {RAD["xl"]}px;
 }}
-QFrame#SubCard, QFrame#GlassRow {{
+QFrame#SubCard {{
     background-color: {t["surface_elevated_panel"]};
     border: 1px solid {t["border"]};
     border-radius: {RAD["lg"]}px;
@@ -3303,17 +3412,6 @@ QLabel#MonoPill {{
     border-radius: {RAD["md"]}px;
     padding: 4px 10px;
 }}
-QLabel#BatteryPct {{
-    font-family: {t["mono_font"]};
-    font-size: {FONT["md"]}px;
-    font-weight: 700;
-    color: {t["text"]};
-}}
-QLabel#BatteryPct[tone="success"] {{ color: {t["success"]}; }}
-QLabel#BatteryPct[tone="warning"] {{ color: {t["warning"]}; }}
-QLabel#BatteryPct[tone="danger"]  {{ color: {t["danger"]}; }}
-QLabel#BatteryPct[tone="accent"]  {{ color: {t["accent"]}; }}
-QLabel#BatteryPct[tone="neutral"] {{ color: {t["text_muted"]}; }}
 
 QLabel#Badge {{
     font-size: {FONT["xs"]}px;
@@ -3396,7 +3494,7 @@ QPushButton#SaveBtn:disabled, QPushButton#PrimaryBtn:disabled {{
     border: 1px solid {t["border"]};
 }}
 
-QPushButton#SecondaryBtn, QPushButton#GlassBtn {{
+QPushButton#SecondaryBtn {{
     background-color: {t["surface_elevated"]};
     color: {t["text"]};
     border: 1px solid {t["border_strong"]};
@@ -3405,16 +3503,16 @@ QPushButton#SecondaryBtn, QPushButton#GlassBtn {{
     font-size: {FONT["sm"]}px;
     font-weight: 600;
 }}
-QPushButton#SecondaryBtn:hover, QPushButton#GlassBtn:hover {{
+QPushButton#SecondaryBtn:hover {{
     background-color: {t["surface_hover"]};
     border: 1px solid {t["accent"]};
 }}
-QPushButton#SecondaryBtn:disabled, QPushButton#GlassBtn:disabled {{
+QPushButton#SecondaryBtn:disabled {{
     color: {t["text_muted"]};
     border: 1px solid {t["border"]};
 }}
 
-QPushButton#GhostBtn, QPushButton#MiniBtn {{
+QPushButton#GhostBtn {{
     background-color: transparent;
     color: {t["text_secondary"]};
     border: 1px solid transparent;
@@ -3423,7 +3521,7 @@ QPushButton#GhostBtn, QPushButton#MiniBtn {{
     font-size: {FONT["sm"]}px;
     font-weight: 600;
 }}
-QPushButton#GhostBtn:hover, QPushButton#MiniBtn:hover {{
+QPushButton#GhostBtn:hover {{
     background-color: {t["surface_hover"]};
     color: {t["text"]};
     border: 1px solid {t["border"]};
@@ -3633,23 +3731,6 @@ QRadioButton::indicator:checked {{
     background: {t["accent_fg"]};
 }}
 
-/* Battery Progress Bar */
-QProgressBar#BatteryBar {{
-    background-color: {t["surface_input"]};
-    border: 1px solid {t["border"]};
-    border-radius: 6px;
-    padding: 1px;
-}}
-QProgressBar#BatteryBar::chunk {{
-    background-color: {t["accent"]};
-    border-radius: 4px;
-}}
-QProgressBar#BatteryBar[tone="success"]::chunk {{ background-color: {t["success"]}; }}
-QProgressBar#BatteryBar[tone="warning"]::chunk {{ background-color: {t["warning"]}; }}
-QProgressBar#BatteryBar[tone="danger"]::chunk  {{ background-color: {t["danger"]}; }}
-QProgressBar#BatteryBar[tone="accent"]::chunk  {{ background-color: {t["accent"]}; }}
-QProgressBar#BatteryBar[tone="neutral"]::chunk {{ background-color: {t["text_muted"]}; }}
-
 /* Scroll Areas & Lists */
 QScrollArea {{
     background: transparent;
@@ -3773,7 +3854,6 @@ QFrame#DividerLine {{
 # OUTLINE SVG ICON SYSTEM (ZERO EMOJI ICONS, HIDPI CACHED)
 # ============================================================================
 SVG_PATHS: dict[str, str] = {
-    "battery": '<rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><line x1="6" y1="10" x2="6" y2="14"/><line x1="10" y1="10" x2="10" y2="14"/>',
     "dpi": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/>',
     "bolt": '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
     "mouse": '<rect x="6" y="3" width="12" height="18" rx="6"/><line x1="12" y1="7" x2="12" y2="11"/>',
@@ -3791,7 +3871,6 @@ SVG_PATHS: dict[str, str] = {
     "folder": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
     "image": '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
     "rotate_ccw": '<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
-    "terminal": '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
     "chevron_down": '<polyline points="6 9 12 15 18 9"/>',
     "chevron_up": '<polyline points="18 15 12 9 6 15"/>',
     "check": '<polyline points="20 6 9 17 4 12"/>',
@@ -3942,284 +4021,6 @@ class StyledSpinBox(QSpinBox):
             dn_rect.y() + (dn_rect.height() - ic_sz) // 2,
             ic_sz, ic_sz, dn_pm,
         )
-        p.end()
-
-
-class BatteryIndicatorWidget(QWidget):
-    """
-    Animated semantic battery indicator supporting 5 styles:
-      - classic:   Classic horizontal battery with terminal cap
-      - pill:      Rounded pill capsule
-      - ring:      Circular progress ring
-      - vertical:  Vertical battery cell with top terminal cap
-      - segmented: 8 segmented bars
-    Uses semantic green/amber/red colors (independent of UI accent color), smooth level animation,
-    gentle pulse when charging, subtle blink when < 15%, and zero-CPU pause when hidden/minimized.
-    """
-
-    def __init__(self, parent=None, theme: dict[str, str] | None = None, compact: bool = True):
-        super().__init__(parent)
-        self._theme = theme or build_theme()
-        self._compact = compact
-        self._style_name = "classic"
-        self._level: int | None = None
-        self._display_level = 0.0
-        self._charging = False
-        self._sleeping = False
-        self._connected = False
-        self._pulse_phase = 0.0
-        self._paused = False
-
-        self._fill_anim = QPropertyAnimation(self, b"displayLevel", self)
-        self._fill_anim.setDuration(420)
-        self._fill_anim.setEasingCurve(QEasingCurve.OutCubic)
-
-        self._pulse_anim = QPropertyAnimation(self, b"pulsePhase", self)
-        self._pulse_anim.setStartValue(0.0)
-        self._pulse_anim.setKeyValueAt(0.5, 1.0)
-        self._pulse_anim.setEndValue(0.0)
-        self._pulse_anim.setLoopCount(-1)
-        self._pulse_anim.setEasingCurve(QEasingCurve.InOutSine)
-
-        self.setMinimumSize(112 if compact else 150, 28 if compact else 44)
-        self.setFixedHeight(28 if compact else 44)
-
-    def _get_display_level(self) -> float:
-        return self._display_level
-
-    def _set_display_level(self, val: float):
-        self._display_level = max(0.0, min(100.0, float(val)))
-        self.update()
-
-    displayLevel = Property(float, _get_display_level, _set_display_level)
-
-    def _get_pulse_phase(self) -> float:
-        return self._pulse_phase
-
-    def _set_pulse_phase(self, val: float):
-        self._pulse_phase = max(0.0, min(1.0, float(val)))
-        self.update()
-
-    pulsePhase = Property(float, _get_pulse_phase, _set_pulse_phase)
-
-    def set_theme(self, theme: dict[str, str]):
-        self._theme = theme
-        self.update()
-
-    def set_style_name(self, style_name: str):
-        if style_name in BATTERY_STYLES:
-            self._style_name = style_name
-            self.update()
-
-    def set_state(
-        self,
-        connected: bool,
-        level: int | None,
-        charging: bool = False,
-        sleeping: bool = False,
-        animate: bool = True,
-    ):
-        self._connected = bool(connected)
-        self._level = max(0, min(100, int(level))) if level is not None else None
-        self._charging = bool(charging)
-        self._sleeping = bool(sleeping)
-
-        target = float(self._level) if self._level is not None else (100.0 if (self._connected and self._charging) else 0.0)
-        if animate and not self._paused and abs(target - self._display_level) > 0.5:
-            self._fill_anim.stop()
-            self._fill_anim.setStartValue(self._display_level)
-            self._fill_anim.setEndValue(target)
-            self._fill_anim.start()
-        else:
-            self._fill_anim.stop()
-            self._display_level = target
-
-        self._sync_pulse_animation()
-        self.update()
-
-    def _sync_pulse_animation(self):
-        if self._paused or not self._connected:
-            self._pulse_anim.stop()
-            self._pulse_phase = 0.0
-            return
-        is_low = (self._level is not None and self._level < 15 and not self._charging)
-        if self._charging:
-            if self._pulse_anim.duration() != 1600 or self._pulse_anim.state() != QPropertyAnimation.Running:
-                self._pulse_anim.stop()
-                self._pulse_anim.setDuration(1600)
-                self._pulse_anim.start()
-        elif is_low:
-            if self._pulse_anim.duration() != 1100 or self._pulse_anim.state() != QPropertyAnimation.Running:
-                self._pulse_anim.stop()
-                self._pulse_anim.setDuration(1100)
-                self._pulse_anim.start()
-        else:
-            self._pulse_anim.stop()
-            self._pulse_phase = 0.0
-
-    def set_animations_paused(self, paused: bool):
-        self._paused = bool(paused)
-        if self._paused:
-            self._fill_anim.stop()
-            self._pulse_anim.stop()
-            self._pulse_phase = 0.0
-        else:
-            self._sync_pulse_animation()
-
-    def _semantic_color(self) -> QColor:
-        if not self._connected:
-            return QColor(self._theme["text_muted"])
-        if self._sleeping and self._level is None:
-            return QColor(self._theme["warning"])
-        if self._charging:
-            col = QColor(self._theme["success"])
-            # Gentle charging breathing opacity (0.72..1.0)
-            col.setAlphaF(0.72 + 0.28 * (1.0 - self._pulse_phase))
-            return col
-        if self._level is None:
-            return QColor(self._theme["text_muted"])
-        if self._level >= 40:
-            return QColor(self._theme["success"])
-        if self._level >= 15:
-            return QColor(self._theme["warning"])
-        # Low battery (<15%): subtle blink (0.48..1.0)
-        col = QColor(self._theme["danger"])
-        col.setAlphaF(0.48 + 0.52 * (1.0 - self._pulse_phase))
-        return col
-
-    def _pct_text(self) -> str:
-        if not self._connected:
-            return "--%"
-        if self._level is not None:
-            return f"{self._level}%"
-        if self._charging:
-            return "USB"
-        return "--%"
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        w, h = self.width(), self.height()
-        fill_col = self._semantic_color()
-        outline_col = QColor(self._theme["border_strong"])
-        track_col = QColor(self._theme["surface_input"])
-        text_col = QColor(self._theme["text"])
-        frac = max(0.0, min(1.0, self._display_level / 100.0))
-
-        # Reserve crisp space for percentage label on the right (always LTR numeric)
-        txt = self._pct_text()
-        pct_w = 40 if self._compact else 48
-        gx = 2
-        gw = max(36, w - pct_w - 6)
-        st = self._style_name
-
-        if st == "classic":
-            bh = 16 if self._compact else 24
-            by = (h - bh) / 2.0
-            cap_w = 4
-            body_w = gw - cap_w - 2
-            body_rect = QRectF(gx, by, body_w, bh)
-            p.setBrush(track_col)
-            p.setPen(QPen(outline_col, 1.5))
-            p.drawRoundedRect(body_rect, 4, 4)
-            # Positive terminal cap
-            cap_h = bh * 0.48
-            p.setBrush(outline_col)
-            p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(gx + body_w + 1, by + (bh - cap_h) / 2.0, cap_w, cap_h), 1.5, 1.5)
-            # Animated inner fill
-            pad = 2.5
-            inner_w = max(0.0, (body_w - 2 * pad) * frac)
-            if inner_w > 0.5:
-                p.setBrush(fill_col)
-                p.drawRoundedRect(QRectF(gx + pad, by + pad, inner_w, bh - 2 * pad), 2.5, 2.5)
-            if self._charging:
-                bolt_sz = 11 if self._compact else 14
-                bp = svg_pixmap("bolt", "#FFFFFF", bolt_sz)
-                p.drawPixmap(int(gx + (body_w - bolt_sz) / 2), int(by + (bh - bolt_sz) / 2), bolt_sz, bolt_sz, bp)
-
-        elif st == "pill":
-            bh = 14 if self._compact else 20
-            by = (h - bh) / 2.0
-            rad = bh / 2.0
-            p.setBrush(track_col)
-            p.setPen(QPen(outline_col, 1.3))
-            p.drawRoundedRect(QRectF(gx, by, gw, bh), rad, rad)
-            pad = 2.0
-            inner_w = max(0.0, (gw - 2 * pad) * frac)
-            if inner_w > 1.0:
-                p.setBrush(fill_col)
-                p.setPen(Qt.NoPen)
-                p.drawRoundedRect(QRectF(gx + pad, by + pad, max(bh - 2 * pad, inner_w), bh - 2 * pad), rad - 1.5, rad - 1.5)
-
-        elif st == "ring":
-            d = min(h - 4, 24 if self._compact else 38)
-            rx = gx + max(0.0, (gw - d) / 2.0)
-            ry = (h - d) / 2.0
-            pen_w = 3.2 if self._compact else 4.5
-            ring_rect = QRectF(rx + pen_w / 2, ry + pen_w / 2, d - pen_w, d - pen_w)
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(outline_col, pen_w, Qt.SolidLine, Qt.RoundCap))
-            p.drawEllipse(ring_rect)
-            if frac > 0.005:
-                p.setPen(QPen(fill_col, pen_w, Qt.SolidLine, Qt.RoundCap))
-                p.drawArc(ring_rect, 90 * 16, int(-360 * 16 * frac))
-            if self._charging:
-                bolt_sz = 10 if self._compact else 14
-                bp = svg_pixmap("bolt", fill_col.name(), bolt_sz)
-                p.drawPixmap(int(rx + (d - bolt_sz) / 2), int(ry + (d - bolt_sz) / 2), bolt_sz, bolt_sz, bp)
-
-        elif st == "vertical":
-            vw = 14 if self._compact else 20
-            vh = h - 6
-            vx = gx + max(0.0, (gw - vw) / 2.0)
-            vy = 4.0
-            cap_h = 3.0
-            cap_w = vw * 0.46
-            p.setBrush(outline_col)
-            p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(vx + (vw - cap_w) / 2.0, vy - 1.5, cap_w, cap_h), 1.2, 1.2)
-            body_rect = QRectF(vx, vy + cap_h - 0.5, vw, vh - cap_h)
-            p.setBrush(track_col)
-            p.setPen(QPen(outline_col, 1.4))
-            p.drawRoundedRect(body_rect, 3.5, 3.5)
-            pad = 2.2
-            avail_h = max(0.0, body_rect.height() - 2 * pad)
-            fill_h = avail_h * frac
-            if fill_h > 0.5:
-                p.setBrush(fill_col)
-                p.setPen(Qt.NoPen)
-                p.drawRoundedRect(
-                    QRectF(body_rect.x() + pad, body_rect.bottom() - pad - fill_h, vw - 2 * pad, fill_h),
-                    2.0, 2.0,
-                )
-
-        else:  # segmented (8 crisp segments)
-            segs = 8
-            gap = 3.0
-            sh = 14 if self._compact else 20
-            sy = (h - sh) / 2.0
-            seg_w = max(4.0, (gw - gap * (segs - 1)) / segs)
-            exact_lit = frac * segs
-            for idx in range(segs):
-                sx = gx + idx * (seg_w + gap)
-                rect = QRectF(sx, sy, seg_w, sh)
-                p.setBrush(track_col)
-                p.setPen(QPen(outline_col, 1.0))
-                p.drawRoundedRect(rect, 2.5, 2.5)
-                seg_fill = max(0.0, min(1.0, exact_lit - idx))
-                if seg_fill > 0.05:
-                    col = QColor(fill_col)
-                    col.setAlphaF(col.alphaF() * (0.35 + 0.65 * seg_fill))
-                    p.setBrush(col)
-                    p.setPen(Qt.NoPen)
-                    p.drawRoundedRect(QRectF(sx + 1, sy + 1, seg_w - 2, sh - 2), 2.0, 2.0)
-
-        # Crisp Monospace Percentage Text
-        font = QFont("Consolas", 10 if self._compact else 12, QFont.Bold)
-        p.setFont(font)
-        p.setPen(fill_col if (self._connected and (self._level is not None or self._charging)) else text_col)
-        p.drawText(QRectF(gx + gw + 4, 0, pct_w, h), Qt.AlignVCenter | Qt.AlignRight, txt)
         p.end()
 
 
@@ -5041,22 +4842,8 @@ class GM80InteractiveMouseWidget(QWidget):
 # ============================================================================
 # HELPER: CLEAN QPAINTER TRAY ICON & ROUNDED GAME ICON (ZERO FILE LEAKS)
 # ============================================================================
-def build_tray_qicon(
-    driver: YJXGM80PlusDriver,
-    custom_icon_path: str = "",
-    theme: dict[str, str] | None = None,
-    battery_style: str = "classic",
-    use_battery_style: bool = True,
-) -> QIcon:
-    """Build System Tray icon via QPainter with optional semantic battery indicator style."""
-    size = 64
-    canvas = QPixmap(size, size)
-    canvas.fill(Qt.transparent)
-    p = QPainter(canvas)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-
-    ico_loaded = False
+def build_tray_qicon(custom_icon_path: str = "") -> QIcon:
+    """Return the standard application icon for the System Tray (no battery overlay)."""
     candidates = []
     if custom_icon_path and os.path.exists(custom_icon_path):
         candidates.append(custom_icon_path)
@@ -5066,72 +4853,17 @@ def build_tray_qicon(
 
     for cand in candidates:
         qico = QIcon(cand)
-        pm = qico.pixmap(size, size)
-        if not pm.isNull():
-            p.drawPixmap(0, 0, size, size, pm)
-            ico_loaded = True
-            break
-    if not ico_loaded:
-        p.setBrush(QColor("#161A22"))
-        p.setPen(Qt.NoPen)
-        p.drawRoundedRect(0, 0, size, size, 12, 12)
+        if not qico.pixmap(64, 64).isNull():
+            return qico
 
-    accent_hex = (theme or {}).get("accent", "#3B82F6")
-    p.setBrush(QColor(15, 17, 23, 238))
-    p.setPen(QColor(accent_hex))
-    p.drawRoundedRect(QRectF(2, 32, 60, 30), 7, 7)
-
-    if not driver.connected:
-        txt, fg = "OFF", "#EF4444"
-        frac = 0.0
-    elif driver.battery_percent is not None:
-        pct = max(0, min(100, int(driver.battery_percent)))
-        fg = "#EF4444" if pct < 15 else ("#F59E0B" if pct < 40 else "#22C55E")
-        txt = f"{pct}%" if pct < 100 else "100"
-        frac = pct / 100.0
-    elif driver.is_bluetooth:
-        txt, fg, frac = "BT", "#60A5FA", 0.0
-    elif driver.is_wired:
-        txt, fg, frac = "USB", "#22C55E", 1.0
-    else:
-        txt, fg, frac = "2.4G", "#22C55E", 0.0
-
-    if use_battery_style and driver.connected and (driver.battery_percent is not None or driver.is_wired):
-        # Draw crisp mini semantic bar/ring/segments above the numeric readout inside the tray pill
-        bar_col = QColor(fg)
-        if battery_style == "segmented":
-            segs = 6
-            for i in range(segs):
-                sx = 7 + i * 8.5
-                filled = (i + 1) / segs <= frac + 0.08
-                p.setBrush(bar_col if filled else QColor(60, 70, 90))
-                p.setPen(Qt.NoPen)
-                p.drawRoundedRect(QRectF(sx, 35, 6.5, 5), 1.5, 1.5)
-        elif battery_style == "ring":
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(60, 70, 90), 2.5))
-            p.drawEllipse(QRectF(6, 36, 18, 18))
-            p.setPen(QPen(bar_col, 2.5, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(QRectF(6, 36, 18, 18), 90 * 16, int(-360 * 16 * frac))
-            p.setFont(QFont("Consolas", 11, QFont.Bold))
-            p.setPen(bar_col)
-            p.drawText(QRectF(25, 34, 35, 26), Qt.AlignCenter, txt)
-            p.end()
-            return QIcon(canvas)
-        else:  # classic / pill / vertical compact bar
-            p.setBrush(QColor(45, 55, 72))
-            p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(7, 35, 50, 5), 2.5, 2.5)
-            p.setBrush(bar_col)
-            p.drawRoundedRect(QRectF(7, 35, max(3.0, 50.0 * frac), 5), 2.5, 2.5)
-        p.setFont(QFont("Consolas", 12, QFont.Bold))
-        p.setPen(bar_col)
-        p.drawText(QRectF(2, 41, 60, 20), Qt.AlignCenter, txt)
-    else:
-        p.setFont(QFont("Consolas", 13, QFont.Bold))
-        p.setPen(QColor(fg))
-        p.drawText(QRectF(2, 34, 60, 26), Qt.AlignCenter, txt)
-
+    size = 64
+    canvas = QPixmap(size, size)
+    canvas.fill(Qt.transparent)
+    p = QPainter(canvas)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setBrush(QColor("#161A22"))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(0, 0, size, size, 12, 12)
     p.end()
     return QIcon(canvas)
 
@@ -6470,8 +6202,8 @@ class WallpaperSettingsWidget(QWidget):
 # ============================================================================
 class SettingsDialog(QDialog):
     """
-    Sidebar-navigated Settings dialog with 6 sections:
-      0: General  1: Windows Mouse  2: Appearance  3: Wallpaper  4: Battery  5: App Icon
+    Sidebar-navigated Settings dialog with 5 sections:
+      0: General  1: Windows Mouse  2: Appearance  3: Wallpaper  4: App Icon
     Instant visual apply, RTL/LTR mirroring, keyboard focus order, tooltips, and per-section reset.
     """
     SECTIONS = (
@@ -6479,7 +6211,6 @@ class SettingsDialog(QDialog):
         ("win_mouse",  "set_nav_win_mouse",  "set_sec_win_mouse_desc",  "sliders"),
         ("appearance", "set_nav_appearance", "set_sec_appearance_desc", "palette"),
         ("wallpaper",  "set_nav_wallpaper",  "set_sec_wallpaper_desc",  "image"),
-        ("battery",    "set_nav_battery",    "set_sec_battery_desc",    "battery"),
         ("icon",       "set_nav_icon",       "set_sec_icon_desc",       "mouse"),
     )
 
@@ -6588,7 +6319,6 @@ class SettingsDialog(QDialog):
         self.pages_stack.addWidget(self._build_win_mouse_page())
         self.pages_stack.addWidget(self._build_appearance_page())
         self.pages_stack.addWidget(self._build_wallpaper_page())
-        self.pages_stack.addWidget(self._build_battery_page())
         self.pages_stack.addWidget(self._build_icon_page())
         cc_lay.addWidget(self.pages_stack, 1)
         body_row.addWidget(content_card, 1)
@@ -6832,84 +6562,6 @@ class SettingsDialog(QDialog):
         lay.addWidget(scroll, 1)
         return page
 
-    def _build_battery_page(self) -> QWidget:
-        page, lay, _, _ = self._make_section_page()
-
-        # 1. Auto Battery Poll Interval
-        self.cmb_dlg_bat = QComboBox()
-        self.cmb_dlg_bat.setMinimumWidth(186)
-        self.cmb_dlg_bat.currentIndexChanged.connect(self._on_bat_combo)
-        c_bat, self.lbl_bat_hdr, self.lbl_bat_desc, _ = self._make_option_card(self.cmb_dlg_bat)
-        lay.addWidget(c_bat)
-
-        # 2. Battery Indicator Style + Interactive Live Preview
-        c_style = QFrame()
-        c_style.setObjectName("SubCard")
-        st_lay = QVBoxLayout(c_style)
-        st_lay.setContentsMargins(SP["lg"], SP["md"], SP["lg"], SP["md"])
-        st_lay.setSpacing(SP["md"])
-
-        self.lbl_bat_style_hdr = QLabel()
-        self.lbl_bat_style_hdr.setObjectName("SectionTitle")
-        self.lbl_bat_style_desc = QLabel()
-        self.lbl_bat_style_desc.setObjectName("SubtitleLabel")
-        self.lbl_bat_style_desc.setWordWrap(True)
-        st_lay.addWidget(self.lbl_bat_style_hdr)
-        st_lay.addWidget(self.lbl_bat_style_desc)
-
-        btn_grid = QGridLayout()
-        btn_grid.setSpacing(SP["sm"])
-        self.bat_style_btns: dict[str, QPushButton] = {}
-        for idx, skey in enumerate(BATTERY_STYLES):
-            b = QPushButton()
-            b.setObjectName("SegmentBtn")
-            b.setProperty("active", "false")
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda checked=False, s=skey: self._on_bat_style_clicked(s))
-            btn_grid.addWidget(b, idx // 3, idx % 3)
-            self.bat_style_btns[skey] = b
-        st_lay.addLayout(btn_grid)
-
-        # Live Preview Strip (level slider + charging toggle)
-        prev_row = QHBoxLayout()
-        prev_row.setSpacing(SP["md"])
-        self.lbl_bat_prev = QLabel()
-        self.lbl_bat_prev.setObjectName("SubtitleLabel")
-        prev_row.addWidget(self.lbl_bat_prev)
-
-        self.bat_preview_widget = BatteryIndicatorWidget(self, self.win.theme, compact=False)
-        self.bat_preview_widget.set_style_name(self.win.battery_style)
-        init_pct = self.win.driver.battery_percent if self.win.driver.battery_percent is not None else 72
-        self.bat_preview_widget.set_state(True, init_pct, charging=bool(self.win.driver.battery_charging), animate=False)
-        prev_row.addWidget(self.bat_preview_widget)
-
-        self.sl_bat_prev = QSlider(Qt.Horizontal)
-        self.sl_bat_prev.setRange(5, 100)
-        self.sl_bat_prev.setValue(init_pct)
-        self.sl_bat_prev.setMinimumWidth(90)
-        self.sl_bat_prev.valueChanged.connect(self._on_bat_preview_changed)
-        prev_row.addWidget(self.sl_bat_prev, 1)
-
-        self.lbl_bat_prev_chg = QLabel()
-        self.lbl_bat_prev_chg.setObjectName("SubtitleLabel")
-        prev_row.addWidget(self.lbl_bat_prev_chg)
-        self.chk_bat_prev_chg = ToggleSwitch(self, self.win.theme)
-        self.chk_bat_prev_chg.setChecked(bool(self.win.driver.battery_charging))
-        self.chk_bat_prev_chg.toggled.connect(self._on_bat_preview_changed)
-        prev_row.addWidget(self.chk_bat_prev_chg)
-        st_lay.addLayout(prev_row)
-        lay.addWidget(c_style)
-
-        # 3. Optional System Tray Style Toggle
-        self.chk_bat_tray = ToggleSwitch(self, self.win.theme)
-        self.chk_bat_tray.setChecked(self.win.battery_tray_style)
-        self.chk_bat_tray.toggled.connect(self._on_bat_tray_toggled)
-        c_tray, self.lbl_bat_tray_hdr, self.lbl_bat_tray_desc, _ = self._make_option_card(self.chk_bat_tray)
-        lay.addWidget(c_tray)
-
-        lay.addStretch()
-        return page
-
     def _build_icon_page(self) -> QWidget:
         page, lay, _, _ = self._make_section_page()
 
@@ -7096,43 +6748,6 @@ class SettingsDialog(QDialog):
         # Wallpaper
         self.wp_panel.refresh_theme_and_texts()
 
-        # Battery
-        self.lbl_bat_hdr.setText(tr("set_bat_hdr", lg))
-        self.lbl_bat_desc.setText(tr("set_bat_desc", lg))
-        self.cmb_dlg_bat.blockSignals(True)
-        self.cmb_dlg_bat.clear()
-        self.cmb_dlg_bat.addItems([opt[2 if en else 1] for opt in BAT_POLL_OPTIONS])
-        self.cmb_dlg_bat.setCurrentIndex(self.win.get_battery_interval_index())
-        self.cmb_dlg_bat.blockSignals(False)
-
-        self.lbl_bat_style_hdr.setText(tr("bat_style_hdr", lg))
-        self.lbl_bat_style_desc.setText(tr("bat_style_desc", lg))
-        style_keys = {
-            "classic": "bat_style_classic",
-            "pill": "bat_style_pill",
-            "ring": "bat_style_ring",
-            "vertical": "bat_style_vertical",
-            "segmented": "bat_style_segmented",
-        }
-        for skey, tk in style_keys.items():
-            b = self.bat_style_btns[skey]
-            b.setText(tr(tk, lg))
-            b.setProperty("active", "true" if self.win.battery_style == skey else "false")
-            b.style().unpolish(b)
-            b.style().polish(b)
-
-        self.lbl_bat_prev.setText(tr("bat_preview_hdr", lg))
-        self.lbl_bat_prev_chg.setText(tr("bat_preview_chg", lg))
-        self.bat_preview_widget.set_theme(solid_t)
-        self.bat_preview_widget.set_style_name(self.win.battery_style)
-        self.chk_bat_prev_chg.set_theme(solid_t)
-        self.lbl_bat_tray_hdr.setText(tr("bat_tray_style_hdr", lg))
-        self.lbl_bat_tray_desc.setText(tr("bat_tray_style_desc", lg))
-        self.chk_bat_tray.set_theme(solid_t)
-        self.chk_bat_tray.blockSignals(True)
-        self.chk_bat_tray.setChecked(self.win.battery_tray_style)
-        self.chk_bat_tray.blockSignals(False)
-
         # App Icon
         self.lbl_ico_hdr.setText(tr("set_ico_hdr", lg))
         self.lbl_ico_desc.setText(tr("set_ico_desc", lg))
@@ -7188,14 +6803,6 @@ class SettingsDialog(QDialog):
                 animation=DEFAULT_SETTINGS["wallpaper_animation"],
             )
             self.wp_panel.reload_grid()
-        elif sec_id == "battery":
-            def_idx = next(
-                (i for i, opt in enumerate(BAT_POLL_OPTIONS) if opt[0] == DEFAULT_SETTINGS["battery_poll_seconds"]),
-                4,
-            )
-            self.win._on_bat_interval_changed(def_idx)
-            self.win.set_battery_style(DEFAULT_SETTINGS["battery_style"])
-            self.win.set_battery_tray_style(DEFAULT_SETTINGS["battery_tray_style"])
         elif sec_id == "icon":
             self.win.apply_custom_icon("")
 
@@ -7207,25 +6814,9 @@ class SettingsDialog(QDialog):
     def done(self, result: int):
         try:
             self.wp_panel.cleanup()
-            self.bat_preview_widget.set_animations_paused(True)
         except Exception as ex:
             APP_LOG.warn(f"Settings cleanup warning: {ex}")
         super().done(result)
-
-    def _on_bat_style_clicked(self, style_name: str):
-        self.win.set_battery_style(style_name)
-        self._refresh_theme_and_texts()
-
-    def _on_bat_preview_changed(self, *_args):
-        self.bat_preview_widget.set_state(
-            True,
-            self.sl_bat_prev.value(),
-            charging=self.chk_bat_prev_chg.isChecked(),
-            animate=True,
-        )
-
-    def _on_bat_tray_toggled(self, checked: bool):
-        self.win.set_battery_tray_style(checked)
 
     def _on_theme_mode(self, mode: str):
         self.win.set_theme_mode(mode)
@@ -7281,10 +6872,6 @@ class SettingsDialog(QDialog):
     def _on_win_dbl_changed(self, val: int):
         self.lbl_win_dbl_val.setText(ltr(f"{val} ms"))
         set_windows_double_click_ms(val)
-
-    def _on_bat_combo(self, idx: int):
-        if 0 <= idx < len(BAT_POLL_OPTIONS):
-            self.win._on_bat_interval_changed(idx)
 
     def _pick_custom_icon(self):
         lg = self.win.lang
@@ -7710,8 +7297,6 @@ class GM80PlusGlassWindow(QMainWindow):
             "animation": bool(self.settings.get("wallpaper_animation", True)),
         }
         self.wp_panel_opacity = int(self.settings.get("wallpaper_panel_opacity", 90))
-        self.battery_style = self.settings.get("battery_style", "classic")
-        self.battery_tray_style = bool(self.settings.get("battery_tray_style", True))
         self.theme = build_theme(
             self.theme_mode,
             self.accent_color,
@@ -7727,7 +7312,6 @@ class GM80PlusGlassWindow(QMainWindow):
         if self.settings.get("start_with_windows") != self.start_with_windows:
             self.settings["start_with_windows"] = self.start_with_windows
             save_settings(self.settings)
-        self.bat_poll_seconds = int(self.settings.get("battery_poll_seconds", 180))
 
         # Game Profiles state (mirrored with AppTrayHost)
         self.game_profiles = [dict(p) for p in self.settings.get("game_profiles", [])]
@@ -7753,6 +7337,10 @@ class GM80PlusGlassWindow(QMainWindow):
         self._sync_ui_from_driver()
 
         self.left_btn_locked = True
+        self._raw_input_registered = False
+        self._raw_key_mods = 0
+        self._hid_preparsed_cache: dict[int, ctypes.Array] = {}
+        self._last_remapped_pulse_ts: dict[tuple[int, int, int, int], float] = {}
         self._app_filter_installed = False
         app_inst = QApplication.instance()
         if app_inst is not None:
@@ -7807,6 +7395,156 @@ class GM80PlusGlassWindow(QMainWindow):
                         self._show_mouse_viz_feedback(6)
         return super().eventFilter(obj, event)
 
+    def _register_raw_input_devices(self):
+        if self._raw_input_registered or self._closing:
+            return
+        try:
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+            u32, _ = _get_raw_input_apis()
+            devs = (_RAWINPUTDEVICE * 2)(
+                _RAWINPUTDEVICE(0x01, 0x06, 0, hwnd),  # Generic Desktop: Keyboard
+                _RAWINPUTDEVICE(0x0C, 0x01, 0, hwnd),  # Consumer Control (Volume/Media)
+            )
+            if u32.RegisterRawInputDevices(devs, 2, ctypes.sizeof(_RAWINPUTDEVICE)):
+                self._raw_input_registered = True
+        except Exception as ex:
+            APP_LOG.warn(f"Raw Input registration skipped: {ex}")
+
+    def _unregister_raw_input_devices(self):
+        if not self._raw_input_registered:
+            return
+        self._raw_input_registered = False
+        try:
+            u32, _ = _get_raw_input_apis()
+            devs = (_RAWINPUTDEVICE * 2)(
+                _RAWINPUTDEVICE(0x01, 0x06, RIDEV_REMOVE, None),
+                _RAWINPUTDEVICE(0x0C, 0x01, RIDEV_REMOVE, None),
+            )
+            u32.RegisterRawInputDevices(devs, 2, ctypes.sizeof(_RAWINPUTDEVICE))
+        except Exception as ex:
+            APP_LOG.warn(f"Raw Input unregistration warning: {ex}")
+        self._hid_preparsed_cache.clear()
+
+    def nativeEvent(self, eventType, message):
+        """Passively observe WM_INPUT / WM_APPCOMMAND / WM_KEYDOWN to highlight remapped buttons without blocking OS actions."""
+        if (
+            not self._closing
+            and self.isVisible()
+            and self.isActiveWindow()
+            and hasattr(self, "stack")
+            and self.stack.currentIndex() == 2
+            and hasattr(self, "mouse_viz")
+        ):
+            try:
+                msg = wintypes.MSG.from_address(int(message))
+                m = int(msg.message)
+                if m == WM_INPUT:
+                    self._handle_raw_input_lparam(msg.lParam)
+                elif m == WM_APPCOMMAND:
+                    app_cmd = (int(msg.lParam) >> 16) & 0x0FFF
+                    code = APPCOMMAND_TO_BUTTON_CODE.get(app_cmd)
+                    if code is not None:
+                        self._trigger_remapped_action_highlight(code)
+                elif m in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                    self._handle_virtual_key_highlight(int(msg.wParam) & 0xFFFF)
+            except Exception as ex:
+                APP_LOG.warn(f"Button Raw Input inspect warning: {ex}")
+        return super().nativeEvent(eventType, message)
+
+    def _handle_raw_input_lparam(self, lparam):
+        u32, hid_dll = _get_raw_input_apis()
+        hdr_sz = ctypes.sizeof(_RAWINPUTHEADER)
+        sz = wintypes.UINT(0)
+        if u32.GetRawInputData(ctypes.c_void_p(int(lparam)), RID_INPUT, None, ctypes.byref(sz), hdr_sz) != 0:
+            return
+        if sz.value < hdr_sz or sz.value > 4096:
+            return
+        buf = ctypes.create_string_buffer(sz.value)
+        if u32.GetRawInputData(ctypes.c_void_p(int(lparam)), RID_INPUT, buf, ctypes.byref(sz), hdr_sz) == 0xFFFFFFFF:
+            return
+
+        hdr = _RAWINPUTHEADER.from_buffer_copy(buf.raw[:hdr_sz])
+        if hdr.dwType == RIM_TYPEKEYBOARD:
+            kb_sz = ctypes.sizeof(_RAWKEYBOARD)
+            if sz.value < hdr_sz + kb_sz:
+                return
+            rk = _RAWKEYBOARD.from_buffer_copy(buf.raw[hdr_sz:hdr_sz + kb_sz])
+            vk = int(rk.VKey)
+            is_break = bool(rk.Flags & RI_KEY_BREAK)
+            mod_bit = {0x11: 0x01, 0x10: 0x02, 0x12: 0x04, 0x5B: 0x08, 0x5C: 0x08}.get(vk, 0)
+            if mod_bit:
+                if is_break:
+                    self._raw_key_mods &= ~mod_bit
+                else:
+                    self._raw_key_mods |= mod_bit
+                return
+            if not is_break:
+                self._handle_virtual_key_highlight(vk)
+        elif hdr.dwType == RIM_TYPEHID:
+            rh_sz = ctypes.sizeof(_RAWHID_HDR)
+            if sz.value < hdr_sz + rh_sz:
+                return
+            rh = _RAWHID_HDR.from_buffer_copy(buf.raw[hdr_sz:hdr_sz + rh_sz])
+            rep_len = int(rh.dwSizeHid)
+            rep_cnt = int(rh.dwCount)
+            if rep_len <= 0 or rep_cnt <= 0 or hdr_sz + rh_sz + rep_len * rep_cnt > sz.value:
+                return
+            hdev = int(hdr.hDevice or 0)
+            if not hdev:
+                return
+            pp_buf = self._hid_preparsed_cache.get(hdev)
+            if pp_buf is None:
+                pp_sz = wintypes.UINT(0)
+                u32.GetRawInputDeviceInfoW(wintypes.HANDLE(hdev), RIDI_PREPARSEDDATA, None, ctypes.byref(pp_sz))
+                if 0 < pp_sz.value <= 65536:
+                    cand = ctypes.create_string_buffer(pp_sz.value)
+                    if u32.GetRawInputDeviceInfoW(wintypes.HANDLE(hdev), RIDI_PREPARSEDDATA, cand, ctypes.byref(pp_sz)) != 0xFFFFFFFF:
+                        pp_buf = cand
+                        self._hid_preparsed_cache[hdev] = pp_buf
+            if pp_buf is None:
+                return
+            pp_ptr = ctypes.cast(pp_buf, ctypes.c_void_p)
+            base_off = hdr_sz + rh_sz
+            for idx in range(rep_cnt):
+                report = buf.raw[base_off + idx * rep_len: base_off + (idx + 1) * rep_len]
+                usages = (wintypes.USHORT * 16)()
+                num_usages = wintypes.ULONG(16)
+                status = hid_dll.HidP_GetUsages(
+                    0, 0x0C, 0, usages, ctypes.byref(num_usages), pp_ptr, report, len(report)
+                )
+                if status == HIDP_STATUS_SUCCESS and num_usages.value > 0:
+                    for ui in range(min(16, int(num_usages.value))):
+                        code = CONSUMER_USAGE_TO_BUTTON_CODE.get(int(usages[ui]))
+                        if code is not None:
+                            self._trigger_remapped_action_highlight(code)
+
+    def _handle_virtual_key_highlight(self, vk: int):
+        code = VK_TO_CONSUMER_CODE.get(vk)
+        if code is not None:
+            self._trigger_remapped_action_highlight(code)
+            return
+        usage = VK_TO_HID_KEYBOARD_USAGE.get(vk)
+        if usage is not None:
+            mods = self._raw_key_mods | _get_async_modifier_mask()
+            self._trigger_remapped_action_highlight((0x10, mods, usage, 0x00))
+
+    def _trigger_remapped_action_highlight(self, action_code: tuple[int, int, int, int]):
+        now = time.monotonic()
+        last_ts = self._last_remapped_pulse_ts.get(action_code, 0.0)
+        if now - last_ts < 0.04:
+            return
+        self._last_remapped_pulse_ts[action_code] = now
+        with self.driver.lock:
+            codes_copy = list(self.driver.button_codes)
+        matched = find_ui_buttons_for_action_code(codes_copy, action_code)
+        if not matched or not hasattr(self, "mouse_viz"):
+            return
+        for ui_idx in matched:
+            self.mouse_viz.trigger_press(ui_idx, hold=False)
+        self._show_mouse_viz_feedback(matched[0])
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "toast") and self.toast.isVisible():
@@ -7842,29 +7580,14 @@ class GM80PlusGlassWindow(QMainWindow):
         self.settings["angle_snap"] = bool(self.driver.angle_snap)
         self.settings["ripple_control"] = bool(self.driver.ripple_control)
         self.settings["scroll_direction"] = 1 if self.driver.scroll_direction else 0
-        self.settings["battery_poll_seconds"] = self.bat_poll_seconds
-        self.settings["battery_style"] = self.battery_style
-        self.settings["battery_tray_style"] = self.battery_tray_style
+        self.settings["lod_height"] = 2 if self.driver.lod_height == 2 else 1
+        self.settings["esports_mode"] = 2 if self.driver.esports_mode == 2 else 1
         self.settings["game_exit_delay_sec"] = self.game_exit_delay_sec
         self.settings["default_profile"] = dict(self.default_profile)
         self.settings["game_profiles"] = list(self.game_profiles)
         save_settings(self.settings)
         if self.host is not None:
             self.host.sync_from_window(self)
-
-    def set_battery_style(self, style_name: str):
-        if style_name not in BATTERY_STYLES:
-            return
-        self.battery_style = style_name
-        self._save_current_settings()
-        if hasattr(self, "bat_indicator"):
-            self.bat_indicator.set_style_name(style_name)
-        self._refresh_tray()
-
-    def set_battery_tray_style(self, enabled: bool):
-        self.battery_tray_style = bool(enabled)
-        self._save_current_settings()
-        self._refresh_tray()
 
     def update_wallpaper_settings(self, **kwargs):
         """Apply wallpaper mode/file/fit/focus/dim/blur/opacity/interval/shuffle/animation immediately."""
@@ -7921,8 +7644,6 @@ class GM80PlusGlassWindow(QMainWindow):
         self.btn_detect_game.setIcon(svg_icon("radar", t["text_secondary"], 14))
 
         self._refresh_tab_icons()
-        if hasattr(self, "bat_indicator"):
-            self.bat_indicator.set_theme(t)
         if hasattr(self, "spn_exit_delay"):
             self.spn_exit_delay.set_theme(t)
         if hasattr(self, "chk_lock_left"):
@@ -8074,16 +7795,12 @@ class GM80PlusGlassWindow(QMainWindow):
 
         header_lay.addStretch(1)
 
-        # Compact inline animated battery indicator + badge + timestamp + small icon-only Update Now button
+        # Compact inline connection status badge + timestamp + small icon-only Update Now button
         bat_strip = QFrame()
         bat_strip.setObjectName("SubCard")
         bat_lay = QHBoxLayout(bat_strip)
         bat_lay.setContentsMargins(SP["md"], 5, 6, 5)
         bat_lay.setSpacing(SP["sm"])
-
-        self.bat_indicator = BatteryIndicatorWidget(self, self.theme, compact=True)
-        self.bat_indicator.set_style_name(self.battery_style)
-        bat_lay.addWidget(self.bat_indicator, 0, Qt.AlignVCenter)
 
         self.lbl_bat_badge = QLabel()
         self.lbl_bat_badge.setObjectName("Badge")
@@ -8399,6 +8116,38 @@ class GM80PlusGlassWindow(QMainWindow):
             self.scroll_dir_btns[dval] = sb
         self.lbl_sd_hdr, self.lbl_sd_desc, r_sd = _make_sensor_row(scr_wrap)
         s_lay.addLayout(r_sd)
+
+        lod_wrap = QWidget()
+        lod_btn_row = QHBoxLayout(lod_wrap)
+        lod_btn_row.setContentsMargins(0, 0, 0, 0)
+        lod_btn_row.setSpacing(6)
+        self.lod_btns: dict[int, QPushButton] = {}
+        for lval in (1, 2):
+            lb = QPushButton()
+            lb.setObjectName("SegmentBtn")
+            lb.setProperty("active", "false")
+            lb.setCursor(Qt.PointingHandCursor)
+            lb.clicked.connect(lambda checked=False, lv=lval: self._on_lod_selected(lv))
+            lod_btn_row.addWidget(lb)
+            self.lod_btns[lval] = lb
+        self.lbl_lod_hdr, self.lbl_lod_desc, r_lod = _make_sensor_row(lod_wrap)
+        s_lay.addLayout(r_lod)
+
+        esp_wrap = QWidget()
+        esp_btn_row = QHBoxLayout(esp_wrap)
+        esp_btn_row.setContentsMargins(0, 0, 0, 0)
+        esp_btn_row.setSpacing(6)
+        self.esports_btns: dict[int, QPushButton] = {}
+        for eval_ in (1, 2):
+            eb = QPushButton()
+            eb.setObjectName("SegmentBtn")
+            eb.setProperty("active", "false")
+            eb.setCursor(Qt.PointingHandCursor)
+            eb.clicked.connect(lambda checked=False, ev=eval_: self._on_esports_selected(ev))
+            esp_btn_row.addWidget(eb)
+            self.esports_btns[eval_] = eb
+        self.lbl_esports_hdr, self.lbl_esports_desc, r_esp = _make_sensor_row(esp_wrap)
+        s_lay.addLayout(r_esp)
         lay.addWidget(sensor_card)
 
         # Diagnostics / Conflict Cleanup Strip
@@ -8979,27 +8728,7 @@ class GM80PlusGlassWindow(QMainWindow):
         self.game_exit_delay_sec = max(0, min(300, int(val)))
         self._save_current_settings()
 
-    # ---------------- Language Switch (AR RTL / EN LTR) & Battery Interval ----------------
-
-    def get_battery_interval_index(self) -> int:
-        return next((i for i, opt in enumerate(BAT_POLL_OPTIONS) if opt[0] == self.bat_poll_seconds), 4)
-
-    def _current_interval_label(self) -> str:
-        idx = self.get_battery_interval_index()
-        if 0 <= idx < len(BAT_POLL_OPTIONS):
-            return BAT_POLL_OPTIONS[idx][2 if self.lang == "en" else 1]
-        return "Every 3 min" if self.lang == "en" else "كل 3 دقائق"
-
-    def _on_bat_interval_changed(self, idx: int):
-        if not (0 <= idx < len(BAT_POLL_OPTIONS)):
-            return
-        secs = BAT_POLL_OPTIONS[idx][0]
-        self.bat_poll_seconds = secs
-        self._save_current_settings()
-        self._update_battery_header()
-        lbl = self._current_interval_label()
-        msg = tr("status_bat_manual", self.lang) if secs == 0 else tr("status_bat_interval", self.lang, label=lbl)
-        self._set_status(msg, "accent")
+    # ---------------- Language Switch (AR RTL / EN LTR) ----------------
 
     def _apply_language(self):
         lg = self.lang
@@ -9043,6 +8772,14 @@ class GM80PlusGlassWindow(QMainWindow):
         self.lbl_sd_desc.setText(tr("scroll_dir_desc", lg))
         self.scroll_dir_btns[0].setText(tr("scroll_dir_fwd", lg))
         self.scroll_dir_btns[1].setText(tr("scroll_dir_rev", lg))
+        self.lbl_lod_hdr.setText(tr("lod_hdr", lg))
+        self.lbl_lod_desc.setText(tr("lod_desc", lg))
+        self.lod_btns[1].setText(tr("lod_1mm", lg))
+        self.lod_btns[2].setText(tr("lod_2mm", lg))
+        self.lbl_esports_hdr.setText(tr("esports_hdr", lg))
+        self.lbl_esports_desc.setText(tr("esports_desc", lg))
+        self.esports_btns[1].setText(tr("esports_normal", lg))
+        self.esports_btns[2].setText(tr("esports_high", lg))
         self.btn_kill_orig.setText(tr("btn_kill_orig", lg))
 
         # Buttons Tab (7 official remappable inputs + interactive GM80 Plus preview)
@@ -9105,6 +8842,8 @@ class GM80PlusGlassWindow(QMainWindow):
         self._refresh_tab_icons()
         if hasattr(self, "mouse_viz"):
             self.mouse_viz.set_animations_paused(idx != 2 or not self.isVisible())
+        if idx != 2:
+            self._raw_key_mods = 0
 
     def _style_dpi_color_btn(self, idx: int):
         """Hardware DPI LED color swatch button (independent from UI accent color)."""
@@ -9149,6 +8888,16 @@ class GM80PlusGlassWindow(QMainWindow):
             sb.setProperty("active", "true" if dv == (1 if self.driver.scroll_direction else 0) else "false")
             sb.style().unpolish(sb)
             sb.style().polish(sb)
+        cur_lod = 2 if self.driver.lod_height == 2 else 1
+        for lv, lb in self.lod_btns.items():
+            lb.setProperty("active", "true" if lv == cur_lod else "false")
+            lb.style().unpolish(lb)
+            lb.style().polish(lb)
+        cur_esp = 2 if self.driver.esports_mode == 2 else 1
+        for ev, eb in self.esports_btns.items():
+            eb.setProperty("active", "true" if ev == cur_esp else "false")
+            eb.style().unpolish(eb)
+            eb.style().polish(eb)
 
         for i, hw_slot in enumerate(UI_BUTTON_HW_SLOTS):
             code = self.driver.button_codes[hw_slot] if hw_slot < len(self.driver.button_codes) else DEFAULT_BUTTON_CODES[hw_slot]
@@ -9205,6 +8954,8 @@ class GM80PlusGlassWindow(QMainWindow):
             self.driver.angle_snap = False
             self.driver.ripple_control = False
             self.driver.scroll_direction = 0
+            self.driver.lod_height = 1
+            self.driver.esports_mode = 1
         self._save_current_settings()
         self._sync_ui_from_driver()
         self.trigger_apply_to_hardware()
@@ -9232,6 +8983,26 @@ class GM80PlusGlassWindow(QMainWindow):
             sb.setProperty("active", "true" if k == dv else "false")
             sb.style().unpolish(sb)
             sb.style().polish(sb)
+        self._save_current_settings()
+
+    def _on_lod_selected(self, lod_val: int):
+        lv = 2 if lod_val == 2 else 1
+        with self.driver.lock:
+            self.driver.lod_height = lv
+        for k, lb in self.lod_btns.items():
+            lb.setProperty("active", "true" if k == lv else "false")
+            lb.style().unpolish(lb)
+            lb.style().polish(lb)
+        self._save_current_settings()
+
+    def _on_esports_selected(self, mode_val: int):
+        ev = 2 if mode_val == 2 else 1
+        with self.driver.lock:
+            self.driver.esports_mode = ev
+        for k, eb in self.esports_btns.items():
+            eb.setProperty("active", "true" if k == ev else "false")
+            eb.style().unpolish(eb)
+            eb.style().polish(eb)
         self._save_current_settings()
 
     def _refresh_tray(self):
@@ -9370,7 +9141,7 @@ class GM80PlusGlassWindow(QMainWindow):
         self.btn_refresh_bat.setEnabled(True)
         self._update_battery_header()
         if manual_pending:
-            if self.driver.battery_percent is not None:
+            if self.driver.is_bluetooth and self.driver.battery_percent is not None:
                 short = tr("toast_bat_ok", self.lang, pct=self.driver.battery_percent)
                 self._set_status(short, "success")
                 self.toast.show_toast(short, "success", self.theme)
@@ -9379,9 +9150,13 @@ class GM80PlusGlassWindow(QMainWindow):
                 self._set_status(short, "warning")
                 self.toast.show_toast(short, "warning", self.theme)
             elif self.driver.is_wired:
-                short = tr("toast_bat_charging", self.lang)
-                self._set_status(short, "accent")
-                self.toast.show_toast(short, "accent", self.theme)
+                short = tr("toast_bat_usb_chg", self.lang)
+                self._set_status(short, "success")
+                self.toast.show_toast(short, "success", self.theme)
+            elif self.driver.is_wireless:
+                short = tr("toast_bat_24g", self.lang)
+                self._set_status(short, "success")
+                self.toast.show_toast(short, "success", self.theme)
             else:
                 self._set_status(tr("toast_hw_err", self.lang), "warning")
 
@@ -9434,33 +9209,21 @@ class GM80PlusGlassWindow(QMainWindow):
         self.lbl_conn.setText(conn_txt)
 
         if not self.driver.connected:
-            self.bat_indicator.set_state(False, None, charging=False, sleeping=False)
             self.lbl_bat_badge.setText(tr("bat_offline", lg))
             self._set_prop(self.lbl_bat_badge, "tone", "neutral")
-        elif self.driver.battery_percent is not None:
-            pct = max(0, min(100, int(self.driver.battery_percent)))
-            is_chg = bool(self.driver.battery_charging)
-            self.bat_indicator.set_state(True, pct, charging=is_chg, sleeping=False)
-            if is_chg:
-                tone, badge_txt = "success", tr("bat_charging", lg)
-            elif pct >= 40:
-                tone, badge_txt = "success", tr("bat_discharging", lg)
-            elif pct >= 15:
-                tone, badge_txt = "warning", tr("bat_discharging", lg)
-            else:
-                tone, badge_txt = "danger", tr("bat_low", lg)
-            self.lbl_bat_badge.setText(badge_txt)
-            self._set_prop(self.lbl_bat_badge, "tone", tone)
+        elif self.driver.is_wired:
+            self.lbl_bat_badge.setText(tr("bat_connected_usb_chg", lg))
+            self._set_prop(self.lbl_bat_badge, "tone", "success")
         elif self.driver.battery_sleeping:
-            self.bat_indicator.set_state(True, None, charging=False, sleeping=True)
             self.lbl_bat_badge.setText(tr("bat_sleep", lg))
             self._set_prop(self.lbl_bat_badge, "tone", "warning")
-        elif self.driver.is_wired:
-            self.bat_indicator.set_state(True, None, charging=True, sleeping=False)
-            self.lbl_bat_badge.setText(tr("bat_charging", lg))
+        elif self.driver.is_wireless:
+            self.lbl_bat_badge.setText(tr("bat_connected_24g", lg))
             self._set_prop(self.lbl_bat_badge, "tone", "success")
+        elif self.driver.is_bluetooth:
+            self.lbl_bat_badge.setText(tr("conn_bt", lg))
+            self._set_prop(self.lbl_bat_badge, "tone", "accent")
         else:
-            self.bat_indicator.set_state(True, None, charging=False, sleeping=False)
             self.lbl_bat_badge.setText(tr("bat_waiting", lg))
             self._set_prop(self.lbl_bat_badge, "tone", "neutral")
 
@@ -9500,29 +9263,33 @@ class GM80PlusGlassWindow(QMainWindow):
     def _set_visual_animations_paused(self, paused: bool):
         if hasattr(self, "wp_background"):
             self.wp_background.set_paused_for_visibility(paused)
-        if hasattr(self, "bat_indicator"):
-            self.bat_indicator.set_animations_paused(paused)
         if hasattr(self, "mouse_viz"):
             in_btn_tab = hasattr(self, "stack") and self.stack.currentIndex() == 2
             self.mouse_viz.set_animations_paused(paused or not in_btn_tab)
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QEvent.WindowStateChange:
+        et = event.type()
+        if et == QEvent.WindowStateChange:
             self._set_visual_animations_paused(bool(self.windowState() & Qt.WindowMinimized))
+        elif et == QEvent.ActivationChange and not self.isActiveWindow():
+            self._raw_key_mods = 0
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self._set_visual_animations_paused(True)
+        self._raw_key_mods = 0
         QTimer.singleShot(500, trim_process_working_set)
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._register_raw_input_devices()
         self._set_visual_animations_paused(bool(self.windowState() & Qt.WindowMinimized))
 
     def detach_for_destroy(self):
         self._closing = True
         self._set_visual_animations_paused(True)
+        self._unregister_raw_input_devices()
         if getattr(self, "_app_filter_installed", False):
             app_inst = QApplication.instance()
             if app_inst is not None:
@@ -9588,18 +9355,17 @@ class AppTrayHost(QObject):
         self.theme_mode = self.settings.get("theme_mode", "dark")
         self.accent_color = self.settings.get("accent_color", "#3B82F6")
         self.wp_panel_opacity = int(self.settings.get("wallpaper_panel_opacity", 90))
-        self.battery_style = self.settings.get("battery_style", "classic")
-        self.battery_tray_style = bool(self.settings.get("battery_tray_style", True))
         self.run_in_background = bool(self.settings.get("run_in_background", False))
         self.start_with_windows = get_windows_autostart_enabled()
         self.start_minimized_in_tray = bool(self.settings.get("start_minimized_in_tray", True))
-        self.bat_poll_seconds = int(self.settings.get("battery_poll_seconds", 180))
 
         self.driver.lang = self.lang
         self.driver.motion_sync = bool(self.settings.get("motion_sync", True))
         self.driver.angle_snap = bool(self.settings.get("angle_snap", False))
         self.driver.ripple_control = bool(self.settings.get("ripple_control", False))
         self.driver.scroll_direction = 1 if self.settings.get("scroll_direction", 0) else 0
+        self.driver.lod_height = 2 if self.settings.get("lod_height", 1) == 2 else 1
+        self.driver.esports_mode = 2 if self.settings.get("esports_mode", 1) == 2 else 1
 
         self.game_profiles = [dict(p) for p in self.settings.get("game_profiles", [])]
         dp_raw = self.settings.get("default_profile", {})
@@ -9613,7 +9379,6 @@ class AppTrayHost(QObject):
         self._active_profile_applied = False
         self._pending_default_revert = False
         self.exit_countdown_sec = 0
-        self._last_applied_hw_tuple = None
         self._game_hw_busy = False
         self._game_hw_target_pid = None
         self._poll_busy = False
@@ -9639,11 +9404,6 @@ class AppTrayHost(QObject):
 
         self._msg_window = _SingleInstanceWindow(self.open_main_window)
         self._setup_tray()
-
-        self.battery_timer = QTimer(self)
-        self.battery_timer.timeout.connect(lambda: self.trigger_battery_poll(manual=False))
-        if self.bat_poll_seconds > 0:
-            self.battery_timer.start(self.bat_poll_seconds * 1000)
 
         self.hotplug_timer = QTimer(self)
         self.hotplug_timer.timeout.connect(self._check_hotplug_transition)
@@ -9672,45 +9432,24 @@ class AppTrayHost(QObject):
         self.window = None
         return None
 
-    def _current_theme(self) -> dict[str, str]:
-        w = self._win_alive()
-        if w is not None:
-            return w.theme
-        return build_theme(self.theme_mode, self.accent_color, self.ui_font)
-
     def sync_from_window(self, win: GM80PlusGlassWindow):
         self.settings = dict(win.settings)
         self.lang = win.lang
         self.theme_mode = win.theme_mode
         self.accent_color = win.accent_color
         self.wp_panel_opacity = win.wp_panel_opacity
-        self.battery_style = win.battery_style
-        self.battery_tray_style = win.battery_tray_style
         self.run_in_background = win.run_in_background
         self.start_with_windows = win.start_with_windows
         self.start_minimized_in_tray = win.start_minimized_in_tray
-        prev_bat = self.bat_poll_seconds
-        self.bat_poll_seconds = win.bat_poll_seconds
-        if self.bat_poll_seconds != prev_bat:
-            if self.bat_poll_seconds <= 0:
-                self.battery_timer.stop()
-            else:
-                self.battery_timer.start(self.bat_poll_seconds * 1000)
         self.game_profiles = [dict(p) for p in win.game_profiles]
         self.default_profile = dict(win.default_profile)
         self.game_exit_delay_sec = win.game_exit_delay_sec
         self.refresh_tray()
 
-    def _current_interval_label(self) -> str:
-        idx = next((i for i, opt in enumerate(BAT_POLL_OPTIONS) if opt[0] == self.bat_poll_seconds), 4)
-        if 0 <= idx < len(BAT_POLL_OPTIONS):
-            return BAT_POLL_OPTIONS[idx][2 if self.lang == "en" else 1]
-        return "Every 3 min" if self.lang == "en" else "كل 3 دقائق"
-
     def _setup_tray(self):
         ico_p = get_active_icon_path(self.settings.get("custom_icon", ""))
         self.tray = QSystemTrayIcon(
-            build_tray_qicon(self.driver, ico_p, self._current_theme(), self.battery_style, self.battery_tray_style),
+            build_tray_qicon(ico_p),
             self,
         )
         menu = QMenu()
@@ -9740,18 +9479,21 @@ class AppTrayHost(QObject):
         self.act_poll.setText(tr("tray_poll", self.lang))
         self.act_quit.setText(tr("tray_quit", self.lang))
         ico_p = get_active_icon_path(self.settings.get("custom_icon", ""))
-        self.tray.setIcon(
-            build_tray_qicon(self.driver, ico_p, self._current_theme(), self.battery_style, self.battery_tray_style)
-        )
+        self.tray.setIcon(build_tray_qicon(ico_p))
         if not self.driver.connected:
             tip = "Aigo GM80 Plus — Disconnected" if en else "Aigo GM80 Plus — غير متصل"
-        elif self.driver.battery_percent is not None:
+        elif self.driver.is_bluetooth and self.driver.battery_percent is not None:
             volt = f" ({self.driver.battery_voltage:.2f}V)" if self.driver.battery_voltage is not None else ""
             bat_lbl = "Battery" if en else "الشحن"
             tip = f"Aigo GM80 Plus — {bat_lbl}: {self.driver.battery_percent}%{volt} | {self.driver.dpi_values[self.driver.active_dpi_stage]} DPI @ {self.driver.polling_rate}"
         else:
-            mode = "USB Wired" if self.driver.is_wired else ("Bluetooth" if self.driver.is_bluetooth else "2.4G Wireless")
-            tip = f"Aigo GM80 Plus ({mode}) | {self.driver.dpi_values[self.driver.active_dpi_stage]} DPI @ {self.driver.polling_rate}"
+            if self.driver.is_wired:
+                mode = "Connected (USB-C) • Charging" if en else "متصل (USB-C) • يشحن"
+            elif self.driver.is_bluetooth:
+                mode = "Bluetooth" if en else "بلوتوث"
+            else:
+                mode = "Connected (2.4G)" if en else "متصل (2.4G)"
+            tip = f"Aigo GM80 Plus — {mode} | {self.driver.dpi_values[self.driver.active_dpi_stage]} DPI @ {self.driver.polling_rate}"
         self.tray.setToolTip(tip)
 
     def _on_tray_activated(self, reason):
@@ -9786,7 +9528,7 @@ class AppTrayHost(QObject):
         if show_tray_notice and not self._closing:
             self.tray.showMessage(
                 "Aigo GM80 Plus Control",
-                tr("tray_hidden_body", self.lang, interval=self._current_interval_label()),
+                tr("tray_hidden_body", self.lang),
                 QSystemTrayIcon.Information,
                 2500,
             )
@@ -9910,11 +9652,12 @@ class AppTrayHost(QObject):
             return
         APP_LOG.hid(msg)
         if ok:
-            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
             self.settings["motion_sync"] = bool(self.driver.motion_sync)
             self.settings["angle_snap"] = bool(self.driver.angle_snap)
             self.settings["ripple_control"] = bool(self.driver.ripple_control)
             self.settings["scroll_direction"] = 1 if self.driver.scroll_direction else 0
+            self.settings["lod_height"] = 2 if self.driver.lod_height == 2 else 1
+            self.settings["esports_mode"] = 2 if self.driver.esports_mode == 2 else 1
             save_settings(self.settings)
         self.refresh_tray()
         w = self._win_alive()
@@ -10009,11 +9752,12 @@ class AppTrayHost(QObject):
             return
         APP_LOG.hid(msg)
         if ok:
-            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
             self.settings["motion_sync"] = bool(self.driver.motion_sync)
             self.settings["angle_snap"] = bool(self.driver.angle_snap)
             self.settings["ripple_control"] = bool(self.driver.ripple_control)
             self.settings["scroll_direction"] = 1 if self.driver.scroll_direction else 0
+            self.settings["lod_height"] = 2 if self.driver.lod_height == 2 else 1
+            self.settings["esports_mode"] = 2 if self.driver.esports_mode == 2 else 1
             save_settings(self.settings)
         self.refresh_tray()
         w = self._win_alive()
@@ -10026,8 +9770,6 @@ class AppTrayHost(QObject):
         with self.driver.lock:
             self.driver.active_dpi_stage = idx
             dpi_val = self.driver.dpi_values[idx]
-            rate = self.driver.polling_rate
-        self._last_applied_hw_tuple = (idx, rate)
         self.settings["active_dpi_stage"] = idx
         if self.active_game_profile_id is None:
             self.default_profile["dpi_stage"] = idx
@@ -10205,7 +9947,6 @@ class AppTrayHost(QObject):
         target_pid = self._game_hw_target_pid
         APP_LOG.hid(msg)
         if ok:
-            self._last_applied_hw_tuple = (self.driver.active_dpi_stage, self.driver.polling_rate)
             if target_pid is None:
                 self._pending_default_revert = False
             elif self.active_game_profile_id == target_pid:
@@ -10229,7 +9970,6 @@ class AppTrayHost(QObject):
         self._closing = True
         self.driver.stop_hid_listener()
         for t in (
-            self.battery_timer,
             self.hotplug_timer,
             self.game_monitor_timer,
             self.game_countdown_timer,

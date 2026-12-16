@@ -2,7 +2,9 @@
 build/
 dist/
 *.spec
+!GM80Plus_Control_Center.spec
 *.exe
+!GM80Plus_Control_Center.exe
 _internal/
 __pycache__/
 *.pyc
